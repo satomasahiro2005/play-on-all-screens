@@ -119,19 +119,20 @@ async function play(item, at) {
   warm();
 }
 
-// Asked for by somebody, as opposed to the list moving along by itself: the
-// player comes to the front. A new one does that on its own.
-function start(item, at) {
-  if (player.running) player.raise();
+// Asked for at this PC, the player comes to the front. Asked for from a phone it
+// stays where it is: somebody may be working in front of it. A player that is
+// only now being opened comes to the front by itself.
+function start(item, at, here) {
+  if (player.running && here) player.show();
   play(item, at);
 }
 
 // An entry was asked for. The one that is already on only has to be seen: it is
 // what pressing the button twice looks like.
-function pick(x) {
+function pick(x, here) {
   const same = x.key === store.current;
-  if (!same || phase === "closed") return start(x, same && !store.done ? store.pos : 0);
-  player.raise();
+  if (!same || phase === "closed") return start(x, same && !store.done ? store.pos : 0, here);
+  if (here) player.show();
   if (player.paused) player.send("set_property", "pause", false);
 }
 
@@ -267,17 +268,17 @@ async function name(item) {
   } catch (e) { /* the title comes with the link later */ }
 }
 
-function put(entries, where) {
+function put(entries, where, here) {
   const out = store.add(entries, where === "end" ? "end" : "next");
   for (const x of out) x.error = "";
-  if (where === "now") pick(out[0]);
+  if (where === "now") pick(out[0], here);
   push();
   out.forEach(name);
   warm();
   return out;
 }
 
-async function add(body, trusted) {
+async function add(body, trusted, here) {
   const where = ["now", "next", "end"].includes(body.where) ? body.where : "end";
   const p = parse(body.url, trusted);
   if (!p) return { ok: false, error: "This link can't be played" };
@@ -287,7 +288,7 @@ async function add(body, trusted) {
     gain: Number.isFinite(body.gain) ? Math.max(-30, Math.min(0, body.gain)) : null,
   } : null;
   const wantList = p.list && (body.playlist || !first);
-  let head = first ? put([first], where)[0] : null;
+  let head = first ? put([first], where, here)[0] : null;
   if (!wantList) return { ok: true, key: head.key, count: 1 };
 
   const rest = (async () => {
@@ -298,7 +299,7 @@ async function add(body, trusted) {
       rows = rows.map((r) => ({ url: watch(r.id), id: r.id, title: r.title }));
       if (head) return store.follow(head.key, rows);
       if (!rows.length) throw new Error("The playlist is empty");
-      head = put(rows, where)[0];
+      head = put(rows, where, here)[0];
       return rows.length;
     } finally { expanding--; push(); warm(); }
   })();
@@ -325,11 +326,11 @@ async function volume(v) {
 
 const COMMANDS = {
   // One button for both: opens the windows where it left off when they are shut.
-  async pause() {
+  async pause(b, here) {
     if (phase === "closed") {
       const { item, pos } = store.resume();
       if (!item) return { ok: false, error: "The queue is empty" };
-      start(item, pos);
+      start(item, pos, here);
       return;
     }
     await player.send("set_property", "pause", !player.paused);
@@ -344,7 +345,8 @@ const COMMANDS = {
   async mute() { muted = !muted; await player.send("set_property", "mute", muted); },
   repeat(b) { if (["off", "all", "one"].includes(b.value)) { store.repeat = b.value; store.save(); } },
   shuffle: () => ({ ok: true, count: store.shuffle() }),
-  play(b) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; pick(x); },
+  play(b, here) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; pick(x, here); },
+  show: () => player.running && player.show(),
   next_up(b) { const x = store.get(b.key); if (x) store.at >= 0 && store.index(x.key) <= store.at ? put([{ url: x.url, id: x.id, title: x.title, gain: x.gain }], "next") : store.move(x.key, (store.items[store.at + 1] || {}).key); },
   move: (b) => { store.move(b.key, b.before || null); },
   remove(b) {
@@ -358,10 +360,10 @@ const COMMANDS = {
   stop,
 };
 
-async function command(b) {
+async function command(b, here) {
   const f = Object.prototype.hasOwnProperty.call(COMMANDS, b.name) ? COMMANDS[b.name] : null;
   if (!f) return { ok: false, error: "unknown" };
-  const r = await f(b);
+  const r = await f(b, here);
   push();
   warm();
   return r && r.ok !== undefined ? r : { ok: true };
@@ -520,7 +522,7 @@ const server = http.createServer(async (req, res) => {
       const b = await body(req);
       const trusted = local && (!req.headers.origin || fromExtension(req));
       if (trusted) saveCookies(b.cookies);
-      const r = await add(b, trusted);
+      const r = await add(b, trusted, local);
       return json(res, r.ok ? 200 : 400, r);
     }
     // The extension's popup was opened on this page.
@@ -532,7 +534,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (req.method === "POST" && u.pathname === "/api/cmd") {
-      const r = await command(await body(req));
+      const r = await command(await body(req), local);
       return json(res, r.ok ? 200 : 400, r);
     }
     res.writeHead(404).end();

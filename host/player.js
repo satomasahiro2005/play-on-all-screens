@@ -123,7 +123,8 @@ class Player extends EventEmitter {
       "--interpolation=no", "--cache=yes", "--demuxer-max-bytes=128MiB",
       "--volume-max=130", "--volume=" + volume, "--mute=" + (mute ? "yes" : "no"),
       ...(this.dry ? ["--screen=" + s.index, "--geometry=320x180+40+40", "--ao=null", "--focus-on=never", "--ontop"]
-        : ["--fs", "--fs-screen=" + s.index]),
+        // Out of full screen it is half as wide, on the same screen.
+        : ["--fs", "--fs-screen=" + s.index, "--screen=" + s.index, "--autofit=50%"]),
     ], { detached: true, stdio: "ignore" });
     child.on("error", (e) => { this.dead = true; this.log("SPAWN-FAIL", String(e)); });
     child.on("exit", () => { this.dead = true; });
@@ -142,7 +143,13 @@ class Player extends EventEmitter {
     m.unref();
   }
 
-  // Over whatever has been opened on top of it since.
+  // Full screen again and over whatever has been opened on top of it since.
+  async show() {
+    await this.send("set_property", "window-minimized", false);
+    if (!this.dry) await this.send("set_property", "fullscreen", true);
+    this.raise();
+  }
+
   raise() {
     const exe = path.join(__dirname, "mirror.exe");
     if (fs.existsSync(exe)) execFile(exe, [this.title, "raise"], { windowsHide: true, timeout: 5000 }, () => {});

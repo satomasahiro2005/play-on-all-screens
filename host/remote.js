@@ -70,7 +70,7 @@ function render() {
   $("repeat").classList.toggle("on", s.repeat !== "off");
   $("one").style.display = s.repeat === "one" ? "" : "none";
   $("repeat").title = { off: "Repeat", all: "Repeating all", one: "Repeating one" }[s.repeat];
-  $("stop").style.visibility = s.phase === "closed" ? "hidden" : "";
+  $("stop").style.visibility = $("front").style.visibility = s.phase === "closed" ? "hidden" : "";
 
   // A phone looking at this has already found it.
   const here = /^(127\.0\.0\.1|localhost)$/.test(location.hostname) && s.remote;
@@ -239,6 +239,7 @@ $("next").onclick = () => cmd("next");
 $("prev").onclick = () => cmd("prev");
 $("mute").onclick = () => cmd("mute");
 $("stop").onclick = () => cmd("stop");
+$("front").onclick = () => cmd("show");
 $("tpos").onclick = () => { if (state.live) begin("live"); };
 $("shuffle").onclick = async () => { const r = await cmd("shuffle"); if (r.count) toast("Shuffled", true); };
 $("repeat").onclick = () => cmd("repeat", { value: { off: "all", all: "one", one: "off" }[state.repeat] });
