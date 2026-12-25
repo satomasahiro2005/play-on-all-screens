@@ -40,7 +40,7 @@
     "48": "icons/48.png",
     "128": "icons/128.png"
   },
-  "homepage_url": "https://github.com/satomasahiro2005/mpv-bridge",
+  "homepage_url": "https://github.com/satomasahiro2005/play-on-all-screens",
   "optional_permissions": [
     "cookies"
   ],

@@ -1,4 +1,8 @@
-# mpv-bridge
+# Play on all screens
+
+![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-in_review-4285F4?logo=chromewebstore&logoColor=white)
+[![Windows app](https://img.shields.io/github/v/release/satomasahiro2005/play-on-all-screens?label=Windows%20app)](https://github.com/satomasahiro2005/play-on-all-screens/releases/latest)
+[![License](https://img.shields.io/github/license/satomasahiro2005/play-on-all-screens)](LICENSE)
 
 A browser extension for Windows that plays the video in your tab on every screen at once. Line up what comes next from the browser or your phone.
 
@@ -27,7 +31,7 @@ Anyone on your network can open the phone remote. It has no password.
 
 ## How it works
 
-The extension hands the link to a small server on your PC. The server keeps the queue, finds the video with [yt-dlp](https://github.com/yt-dlp/yt-dlp) and streams it to a single [mpv](https://mpv.io) window. The other screens show a live copy of that window, so they stay in step and your display layout is left alone.
+The extension hands the link to mpv-bridge, the Windows app: a small server on your PC. The server keeps the queue, finds the video with [yt-dlp](https://github.com/yt-dlp/yt-dlp) and streams it to a single [mpv](https://mpv.io) window. The other screens show a live copy of that window, so they stay in step and your display layout is left alone.
 
 Setup downloads mpv, yt-dlp and [Node.js](https://nodejs.org) from their own releases and verifies their checksums.
 
