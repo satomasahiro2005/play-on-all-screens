@@ -1,0 +1,9 @@
+:root { color-scheme: light dark; --bg: #fff; --fg: #111; --dim: #767676; --soft: #f3f3f3; --bad: #c62828; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111; --fg: #ededed; --dim: #8c8c8c; --soft: #1e1e1e; --bad: #ff7b72; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+button, a.button { border: 0; border-radius: 8px; background: var(--soft); color: var(--fg); font: inherit; font-weight: 500; cursor: pointer; text-decoration: none; }
+button.main, a.main { background: var(--fg); color: var(--bg); }
+button:disabled { opacity: .4; cursor: default; }
+input { accent-color: var(--fg); margin: 0; }

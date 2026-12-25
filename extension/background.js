@@ -1,0 +1,137 @@
+const HOST = "ai.nemut.mpv_bridge";
+const SERVER = "http://127.0.0.1:8777";
+
+// Some videos are only given to a signed-in viewer. Once the user has agreed to
+// it, their session for the site being played goes to the app on this PC. An
+// explicit list, so that playing from one site never hands over another's.
+const COOKIE_DOMAINS = {
+  "youtube.com": ["youtube.com"],
+  "youtu.be": ["youtube.com"],
+  "nicovideo.jp": ["nicovideo.jp"],
+};
+
+function cookieDomainsFor(url) {
+  let host;
+  try {
+    host = new URL(url).hostname;
+  } catch (e) {
+    return [];
+  }
+  for (const key of Object.keys(COOKIE_DOMAINS)) {
+    if (host === key || host.endsWith("." + key)) return COOKIE_DOMAINS[key];
+  }
+  return [];
+}
+
+async function collectCookies(url) {
+  if (!chrome.cookies) return [];      // asked for only once a video needs it
+  const domains = cookieDomainsFor(url);
+  if (!domains.length) return [];
+  const out = [];
+  for (const d of domains) {
+    try {
+      const got = await chrome.cookies.getAll({ domain: d });
+      for (const c of got) {
+        out.push({
+          name: c.name,
+          value: c.value,
+          // chrome.cookies drops the leading dot but keeps hostOnly, and that
+          // distinction is what the Netscape file encodes in the domain field.
+          domain: c.hostOnly ? c.domain : (c.domain.startsWith(".") ? c.domain : "." + c.domain),
+          path: c.path,
+          secure: c.secure,
+          expirationDate: c.expirationDate,
+        });
+      }
+    } catch (e) {
+      /* no permission for that domain: play without it and let yt-dlp complain */
+    }
+  }
+  return out;
+}
+
+async function host(msg) {
+  try {
+    return (await chrome.runtime.sendNativeMessage(HOST, msg)) || { ok: false, error: "No reply from the host" };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+// Straight to the server when it is up. Going through the host means Chrome
+// starting a process for every press, which is most of a second.
+async function deliver(body) {
+  try {
+    const r = await fetch(SERVER + "/api/add", { method: "POST", body: JSON.stringify(body) });
+    return await r.json();
+  } catch (e) {
+    return host(Object.assign({ action: "add" }, body));
+  }
+}
+
+function flash(ok) {
+  chrome.action.setBadgeBackgroundColor({ color: ok ? "#27ae60" : "#c0392b" });
+  chrome.action.setBadgeText({ text: ok ? "OK" : "NG" });
+  setTimeout(() => chrome.action.setBadgeText({ text: "" }), 2500);
+}
+
+async function pauseTab(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => { for (const v of document.querySelectorAll("video")) if (!v.paused) v.pause(); },
+    });
+  } catch (e) { /* the tab may not allow scripting; it plays in mpv all the same */ }
+}
+
+// YouTube does not change the audio: the player turns it down on playback by
+// how far the video is over the target. The number is only in the page. Asked
+// of the player rather than ytInitialPlayerResponse, which still describes the
+// first video of the tab after moving on to another one.
+async function readGain(tabId) {
+  try {
+    const [hit] = await chrome.scripting.executeScript({
+      target: { tabId }, world: "MAIN",
+      func: () => {
+        const p = document.getElementById("movie_player");
+        const r = (p && p.getPlayerResponse && p.getPlayerResponse()) || window.ytInitialPlayerResponse;
+        const a = r && r.playerConfig && r.playerConfig.audioConfig;
+        const v = a && (typeof a.loudnessDb === "number" ? a.loudnessDb : a.perceptualLoudnessDb);
+        return typeof v === "number" ? v : null;
+      },
+    });
+    // It only ever turns down.
+    return hit && typeof hit.result === "number" ? Math.min(0, -hit.result) : null;
+  } catch (e) { return null; }
+}
+
+async function add(tab, where) {
+  if (!tab || !/^https?:/.test(tab.url || "")) return { ok: false, error: "This page can't be played" };
+  const { settings = {} } = await chrome.storage.local.get("settings");
+  const [cookies, gain] = await Promise.all([collectCookies(tab.url), settings.ytLoudness ? readGain(tab.id) : null]);
+  if (where === "now") pauseTab(tab.id);
+  return deliver({
+    where, url: tab.url, playlist: !!settings.playlist, gain, cookies,
+    title: (tab.title || "").replace(/^\(\d+\)\s*/, "").replace(/ - YouTube$/, ""),
+  });
+}
+
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === "install") chrome.tabs.create({ url: "welcome.html" });
+});
+
+chrome.commands.onCommand.addListener(async (cmd) => {
+  if (cmd !== "play-in-mpv") return;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  flash((await add(tab, "now")).ok);
+});
+
+chrome.runtime.onMessage.addListener((req, sender, reply) => {
+  if (req.type === "add") add(req.tab, req.where).then(reply);
+  else if (req.type === "wake") host({ action: "wake", url: (req.tab && req.tab.url) || "" }).then(reply);
+  else if (req.type === "signin") {
+    collectCookies("https://www.youtube.com/").then((cookies) => fetch(SERVER + "/api/warm", { method: "POST", body: JSON.stringify({ cookies }) }))
+      .then(() => reply({ ok: true }), (e) => reply({ ok: false, error: String(e) }));
+  } else return false;
+  return true;
+});

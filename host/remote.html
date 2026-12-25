@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Queue</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#111;--dim:#767676;--soft:#f3f3f3;--line:#e6e6e6;--bad:#c62828;--row:60px;--thumb:80px}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#ededed;--dim:#8c8c8c;--soft:#1e1e1e;--line:#2a2a2a;--bad:#ff7b72}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;overscroll-behavior:none}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif;
+  display:flex;flex-direction:column;overflow:hidden;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.solid{fill:currentColor}
+.w{width:100%;max-width:640px;margin:0 auto}
+.i{position:relative;width:40px;height:40px;display:grid;place-items:center;border-radius:8px;color:var(--dim);flex:none}
+.i.on{color:var(--fg)}
+.i.on::after{content:"";position:absolute;bottom:6px;width:4px;height:4px;border-radius:2px;background:currentColor}
+
+#add{padding:14px 16px 6px}
+#url{width:100%;height:44px;padding:0 14px;border:0;border-radius:10px;background:var(--soft);color:inherit;font-size:16px;outline:0;
+  -webkit-user-select:text;user-select:text}
+#how{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+#how button{flex:1;height:44px;border-radius:10px;background:var(--soft);font-weight:500;white-space:nowrap}
+#how button:first-child{background:var(--fg);color:var(--bg)}
+#how label{width:100%;display:flex;gap:8px;align-items:center;height:32px;color:var(--dim)}
+input[type=checkbox]{accent-color:var(--fg);width:16px;height:16px;margin:0}
+
+#top{display:flex;align-items:center;height:40px;padding:0 8px 0 16px;color:var(--dim);font-size:13px}
+#top span{flex:1}
+#clear{height:40px;padding:0 8px}
+#scroll{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+ul{list-style:none;margin:0;padding:0}
+li{position:relative;overflow:hidden;touch-action:pan-y}
+li .fg{position:relative;display:flex;align-items:center;height:var(--row);padding-left:16px;background:var(--bg)}
+li .hit{flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:12px;text-align:left}
+li .pic{position:relative;width:var(--thumb);aspect-ratio:16/9;border-radius:4px;overflow:hidden;background:var(--soft);flex:none}
+li img{width:100%;height:100%;object-fit:cover;display:block}
+li .pic svg{display:none;position:absolute;inset:0;margin:auto;color:#fff}
+li.now .pic::after{content:"";position:absolute;inset:0;background:#0008}
+li.now .pic svg{display:block;z-index:1}
+li .t{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;line-height:1.35;word-break:break-word}
+li .s{display:block;font-size:12px;color:var(--dim)}
+li .s:empty{display:none}
+li.failed .s{color:var(--bad)} li.failed .t{-webkit-line-clamp:1}
+li.now .t{font-weight:600}
+li.played .hit{opacity:.5}
+li .quick{display:none}
+li .handle{touch-action:none;cursor:grab;opacity:.55;margin-right:6px}
+li .under{position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;padding:0 22px;background:var(--soft);color:var(--dim)}
+li.right .under svg:first-child,li.left .under svg:last-child{color:var(--fg)}
+li.dragging{opacity:.3}
+@media (hover:hover){
+  li:hover .fg{background:var(--soft)} li:hover .quick{display:flex} li .quick .i{width:34px}
+  .i:hover,#clear:hover{color:var(--fg)}
+  #scroll{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+}
+.ghost{position:fixed;z-index:9;pointer-events:none;box-shadow:0 6px 24px #0004}
+.dropline{position:fixed;z-index:9;height:2px;background:var(--fg);pointer-events:none}
+#note{padding:16px;color:var(--dim);font-size:14px}
+
+#bar{border-top:1px solid var(--line);padding:10px 16px calc(8px + env(safe-area-inset-bottom))}
+.line{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+.line span{min-width:32px} .line span:last-child{text-align:right}
+.keys{display:flex;align-items:center;justify-content:space-between;max-width:340px;margin:2px auto}
+.keys .i{width:48px;height:48px;color:var(--fg)} .keys .mode{color:var(--dim)} .keys .mode.on{color:var(--fg)}
+#play{width:48px;height:48px;border-radius:50%;background:var(--fg);color:var(--bg)}
+input[type=range]{flex:1;min-width:0;height:28px;margin:0;-webkit-appearance:none;appearance:none;background:none;--v:0%}
+input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:linear-gradient(90deg,var(--fg) var(--v),var(--line) var(--v))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;margin-top:-5px;border-radius:50%;background:var(--fg)}
+input[type=range]::-moz-range-track{height:3px;border-radius:2px;background:linear-gradient(90deg,var(--fg) var(--v),var(--line) var(--v))}
+input[type=range]::-moz-range-thumb{width:13px;height:13px;border:0;border-radius:50%;background:var(--fg)}
+.line .i{width:28px;height:28px}
+
+#here{border-top:1px solid var(--line);height:40px;padding:0 8px 0 16px;display:flex;align-items:center;justify-content:space-between;
+  font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
+#here span{-webkit-user-select:text;user-select:text}
+#qr{position:fixed;inset:0;z-index:20;background:var(--bg);display:grid;place-content:center;justify-items:center;gap:14px;font-size:18px;font-variant-numeric:tabular-nums}
+#qr img{width:220px;border-radius:6px}
+#qr .i{position:absolute;top:8px;right:8px}
+#qr.inline{position:static;padding:28px 0;font-size:15px} #qr.inline .i{display:none} #qr.inline img{width:200px}
+#toast{position:fixed;left:50%;bottom:170px;transform:translateX(-50%);z-index:30;display:flex;gap:16px;align-items:center;max-width:92vw;
+  padding:10px 16px;border-radius:8px;background:var(--fg);color:var(--bg);font-size:14px;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .15s}
+#toast.on{opacity:1;pointer-events:auto}
+#toast span{overflow:hidden;text-overflow:ellipsis} #toast button{font-weight:600;text-decoration:underline;text-underline-offset:3px}
+body.popup{--row:50px;--thumb:64px} body.popup #add{display:none} body.popup .t{font-size:13px}
+body.popup #bar{padding:6px 16px 4px} body.popup .keys{margin:-2px auto} body.popup #play{width:40px;height:40px} body.popup .keys .i:not(#play){width:40px;height:40px}
+</style>
+<body>
+<form id="add" class="w">
+  <input id="url" type="text" inputmode="url" placeholder="Paste a YouTube link" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <div id="how" hidden>
+    <button type="button" data-where="now">Play now</button><button type="button" data-where="next">Play next</button><button data-where="end">Add to queue</button>
+    <label id="wholewrap"><input type="checkbox" id="whole">Whole playlist</label>
+  </div>
+</form>
+<div id="top" class="w"><span id="count"></span><button id="clear">Clear</button></div>
+<div id="scroll"><div class="w"><ul id="list"></ul><div id="note"></div></div></div>
+<div id="bar"><div class="w">
+  <div class="line"><span id="tpos">0:00</span><input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position"><span id="tdur">0:00</span></div>
+  <div class="keys">
+    <button class="i mode" id="shuffle" title="Shuffle"><svg viewBox="0 0 24 24"><path d="M3 7h3.5l9 10H21M3 17h3.5l2.6-2.9M13 9.6 15.5 7H21M18 4l3 3-3 3M18 14l3 3-3 3"/></svg></button>
+    <button class="i" id="prev" title="Previous"><svg class="solid" viewBox="0 0 24 24"><path d="M18 6v12l-9-6zM6 6v12"/></svg></button>
+    <button class="i" id="play" title="Play / Pause"><svg class="solid" viewBox="0 0 24 24"><path id="playpath" d="M8 5.5v13l10.5-6.5z"/></svg></button>
+    <button class="i" id="next" title="Next"><svg class="solid" viewBox="0 0 24 24"><path d="M6 6v12l9-6zM18 6v12"/></svg></button>
+    <button class="i mode" id="repeat" title="Repeat"><svg viewBox="0 0 24 24"><path d="M17 3l3 3-3 3M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 0 1-3 3H4"/><path id="one" d="M11 10.5l1.3-.8v4.8"/></svg></button>
+  </div>
+  <div class="line"><button class="i" id="mute" title="Mute"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/><path id="waves" d="M15.5 9.5a3.6 3.6 0 0 1 0 5M18 7a7 7 0 0 1 0 10"/></svg></button><input type="range" id="vol" min="0" max="130" value="100" aria-label="Volume"><button class="i" id="stop" title="Close the player"><svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></svg></button></div>
+</div></div>
+<div id="here" hidden><span></span><button class="i" id="showqr" title="QR code"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.5v2.5H14zM20 14v2.5M17 20h3v-1M14 20v-.5"/></svg></button></div>
+<div id="qr" hidden><button class="i" id="hideqr" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><img alt=""><span></span></div>
+<div id="toast"><span></span><button id="undo">Undo</button></div>
+<script src="remote.js"></script>
+</html>

@@ -1,0 +1,6 @@
+x64|node 26.15.1|https://nodejs.org/dist/v26.15.1/win-x64/node.exe|b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e|bin\node.exe
+x64|mpv 0.42.0|https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-pc-windows-msvc.zip|8dd69cbab079086765fa5d873c09513b2834b85d146c1301718a757e8c0595ef|bin\mpv
+x64|yt-dlp|https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe|sums:https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS|bin\yt-dlp.exe
+arm64|node 26.15.1|https://nodejs.org/dist/v26.15.1/win-arm64/node.exe|149eaec8839d431e279706dd85edb1d3405571a1f70b40cea217ee6500929ba4|bin\node.exe
+arm64|mpv 0.42.0|https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-aarch64-pc-windows-msvc.zip|8e7d12a532dea783d891ee97eeee2c3c052be71e5644abad6dffb615396c035d|bin\mpv
+arm64|yt-dlp|https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_arm64.exe|sums:https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS|bin\yt-dlp.exe

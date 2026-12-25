@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<link rel="stylesheet" href="look.css">
+<style>
+  body { width: 380px; height: 580px; display: flex; flex-direction: column; overflow: hidden; }
+  body.missing { height: auto; }
+  #tab { padding: 14px 16px 10px; }
+  .what { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .what img { width: 64px; height: 36px; border-radius: 4px; object-fit: cover; background: var(--soft); flex: none; }
+  .what span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; line-height: 1.35; }
+  .where { display: flex; gap: 8px; }
+  button { flex: 1; height: 36px; white-space: nowrap; }
+  button:not(:disabled):hover { opacity: .85; }
+  /* With nothing queued there is nothing to come next to or after. */
+  .where.first button:not(.main), .where.first .many, .where:not(.first) .one { display: none; }
+  #signin, #install { width: 100%; margin-top: 8px; }
+  .checks { display: flex; gap: 18px; margin-top: 10px; font-size: 13px; color: var(--dim); }
+  label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+  #error { color: var(--bad); font-size: 13px; margin-top: 8px; }
+  #error:empty { display: none; }
+  iframe { flex: 1; width: 100%; border: 0; }
+  body.missing .where, body.missing .checks, body.missing iframe { display: none; }
+</style>
+<div id="tab">
+  <div class="what"><img id="thumb" alt=""><span id="name"></span></div>
+  <div class="where first">
+    <button class="main" data-where="now"><span class="one">Play on all screens</span><span class="many">Play now</span></button>
+    <button data-where="next">Play next</button>
+    <button data-where="end">Add to queue</button>
+  </div>
+  <button id="signin" hidden>Use my YouTube sign-in</button>
+  <button id="install" class="main" hidden>Set up</button>
+  <div class="checks">
+    <label id="listrow" hidden><input type="checkbox" id="playlist">Whole playlist</label>
+    <label><input type="checkbox" id="ytLoudness">Normalize</label>
+  </div>
+  <div id="error"></div>
+</div>
+<iframe id="remote"></iframe>
+<script src="popup.js"></script>
+</html>

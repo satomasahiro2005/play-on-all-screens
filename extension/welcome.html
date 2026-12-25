@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Play on all screens</title>
+<link rel="icon" href="icons/48.png">
+<link rel="stylesheet" href="look.css">
+<style>
+  body { font-size: 16px; }
+  main { width: min(480px, 100vw - 48px); margin: 18vh auto 60px; }
+  h1 { font-size: 28px; font-weight: 600; letter-spacing: -.01em; margin: 0 0 44px; }
+  section { margin-bottom: 40px; transition: opacity .2s; }
+  section.off { opacity: .35; pointer-events: none; }
+  h2 { font-size: 17px; font-weight: 600; margin: 0 0 6px; }
+  p { margin: 0 0 14px; color: var(--dim); font-size: 15px; }
+  a.button { display: inline-block; padding: 9px 20px; }
+  .done .todo, section:not(.done) .ok { display: none; }
+  .small { font-size: 13px; margin-top: 14px; }
+  h2 img { width: 20px; vertical-align: -4px; }
+</style>
+<main>
+  <h1>Play on all screens</h1>
+  <section id="app">
+    <h2>1. Install the Windows app</h2>
+    <div class="todo" id="get">
+      <p>It does the playing. No administrator rights needed.</p>
+      <a class="button main" id="download">Download</a>
+      <p class="small">If Windows says it protected your PC: More info, then Run anyway.</p>
+    </div>
+    <p id="other" hidden>It is only for Windows 10 and 11.</p>
+    <p class="ok">Installed</p>
+  </section>
+  <section id="use" class="off">
+    <h2>2. Open a video and click <img src="icons/48.png" alt="the icon"></h2>
+    <p>The icon is in the puzzle-piece menu of the toolbar. Pin it to keep it there.</p>
+    <a class="button" href="https://www.youtube.com/" target="_blank">Open YouTube</a>
+  </section>
+</main>
+<script src="app.js"></script>
+<script src="welcome.js"></script>
+</html>

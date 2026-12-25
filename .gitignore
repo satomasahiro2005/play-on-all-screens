@@ -1,0 +1,19 @@
+# private key that fixes the unpacked-extension ID.
+# the matching public key lives in extension/manifest.json, which is tracked.
+host/extension_key.pem
+
+host/*.log
+node_modules/
+*.log
+
+# byproduct of python -m py_compile syntax checks
+__pycache__/
+*.pyc
+
+# built from host/Mirror.cs by scripts/build.ps1
+host/mirror.exe
+dist/
+
+# written by scripts/install.ps1
+host/ai.nemut.mpv_bridge.json
+host/config.json
