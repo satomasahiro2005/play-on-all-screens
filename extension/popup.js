@@ -16,7 +16,9 @@ $("signin").onclick = async () => {
 // The queue below says how much is in it; until it does, go by last time.
 function queued(n) { document.querySelector(".where").classList.toggle("first", !n); }
 addEventListener("message", (e) => {
-  if (e.source !== $("remote").contentWindow || typeof e.data.count !== "number") return;
+  if (e.source !== $("remote").contentWindow) return;
+  if (e.data.started && tab) ask({ type: "pause", tab });
+  if (typeof e.data.count !== "number") return;
   queued(e.data.count);
   refused = e.data.refused || "";
   $("signin").hidden = !refused || !!chrome.cookies;

@@ -142,6 +142,12 @@ class Player extends EventEmitter {
     m.unref();
   }
 
+  // Over whatever has been opened on top of it since.
+  raise() {
+    const exe = path.join(__dirname, "mirror.exe");
+    if (fs.existsSync(exe)) execFile(exe, [this.title, "raise"], { windowsHide: true, timeout: 5000 }, () => {});
+  }
+
   send(...command) {
     if (!this.sock) return Promise.resolve({ ok: false, error: "gone" });
     const id = ++this.n;

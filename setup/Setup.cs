@@ -20,10 +20,10 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("mpv-bridge setup")]
 [assembly: AssemblyProduct("mpv-bridge")]
-[assembly: AssemblyVersion("2.2.0.0")]
+[assembly: AssemblyVersion("2.2.1.0")]
 
 static class Setup {
-    const string Name = "mpv-bridge", Host = "ai.nemut.mpv_bridge", Version = "2.2.0";
+    const string Name = "mpv-bridge", Host = "ai.nemut.mpv_bridge", Version = "2.2.1";
     static readonly string[] Browsers = { @"Google\Chrome", @"Microsoft\Edge", @"BraveSoftware\Brave-Browser", @"Vivaldi", @"Chromium" };
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + Name;
     static string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name);

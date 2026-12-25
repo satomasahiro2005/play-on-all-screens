@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const PLAY = "M8 5.5v13l10.5-6.5z", PAUSE = "M8 6v12M16 6v12";
 const svg = (d) => '<svg viewBox="0 0 24 24"><path d="' + d + '"/></svg>';
 const NEXT = svg("M4 6h11M4 11h8M4 16h6M15 12v7l5.5-3.5z"), BIN = svg("M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7");
-const GRIP = svg("M5 9h14M5 15h14"), BARS = svg("M7 10v8M12 6v12M17 12v6");
+const GRIP = svg("M5 9h14M5 15h14"), BARS = svg("M7 10v8M12 6v12M17 12v6"), GO = svg(PLAY).replace("<svg", "<svg class=\"solid\"");
 
 let state = null;
 let list = { items: [], current: null };
@@ -23,6 +23,9 @@ async function post(path, body) {
   } catch (e) { toast("Can't reach the PC"); return { ok: false }; }
 }
 const cmd = (name, extra) => post("/api/cmd", Object.assign({ name }, extra));
+// The popup pauses the video in its tab when this one starts.
+const begin = (name, extra) => { if (parent !== window) parent.postMessage({ started: true }, "*"); return cmd(name, extra); };
+const toggle = () => (state && state.phase !== "closed" && !state.paused ? cmd : begin)("pause");
 
 let toastT;
 function toast(text, undo) {
@@ -49,7 +52,10 @@ function render() {
   const s = state;
   if (!s) return;
   $("count").textContent = s.count ? s.index + 1 + " of " + s.count : "";
-  $("top").hidden = $("bar").hidden = !s.count;
+  $("top").hidden = !s.count;
+  // In the popup a play button with nothing on would be taken for the one that
+  // plays the tab. The entry itself is what carries on from last time.
+  $("bar").hidden = !s.count || (parent !== window && s.phase === "closed");
   $("note").textContent = s.expanding ? "Loading the playlist" : s.count ? "" : "Nothing queued";
   $("note").hidden = !s.expanding && !!s.count;
   if (holding !== "seek") { $("tpos").textContent = clock(s.pos); $("seek").value = s.duration ? (s.pos / s.duration) * 1000 : 0; fill($("seek")); }
@@ -93,6 +99,7 @@ function mark() {
   for (const li of $("list").children) {
     const now = !!state && li.dataset.key === state.key, was = li.classList.contains("now");
     li.classList.toggle("now", now);
+    if (now) li.querySelector(".pic svg").outerHTML = state.phase === "closed" || state.paused ? GO : BARS;
     if (now || was) li.querySelector(".s").textContent = now && state.phase === "loading" ? "Loading" : li.dataset.error;
     if (now && !was) show(li);
   }
@@ -127,7 +134,7 @@ function row(it) {
   text.append(t, s); hit.append(pic, text);
   hit.onclick = () => {
     if (hush) return;
-    if (state && it.key === state.key && state.phase !== "closed") cmd("pause"); else cmd("play", { key: it.key });
+    if (state && it.key === state.key && state.phase !== "closed") toggle(); else begin("play", { key: it.key });
   };
   const quick = document.createElement("span"); quick.className = "quick";
   quick.append(icon("", "Play next", NEXT, () => playNext(it.key)), icon("", "Remove", BIN, () => remove(it.key)));
@@ -225,7 +232,7 @@ function drag(li, grip) {
 }
 
 /* ---- controls ---- */
-$("play").onclick = () => cmd("pause");
+$("play").onclick = toggle;
 $("next").onclick = () => cmd("next");
 $("prev").onclick = () => cmd("prev");
 $("mute").onclick = () => cmd("mute");
@@ -262,7 +269,7 @@ async function add(where) {
 $("add").addEventListener("submit", (e) => { e.preventDefault(); add("end"); });
 document.querySelectorAll("#how button[type=button]").forEach((b) => { b.onclick = () => add(b.dataset.where); });
 addEventListener("message", (e) => {
-  if (parent !== window && e.source === parent && e.data && typeof e.data.play === "string") cmd("play", { key: e.data.play });
+  if (parent !== window && e.source === parent && e.data && typeof e.data.play === "string") begin("play", { key: e.data.play });
 });
 
 /* ---- changes arrive as they happen ---- */

@@ -27,6 +27,16 @@ static class Native {
     [DllImport("dwmapi.dll")] public static extern int DwmQueryThumbnailSourceSize(IntPtr id, out SIZE s);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int how);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool on);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    public delegate bool WinProc(IntPtr h, IntPtr p);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(WinProc f, IntPtr p);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
@@ -41,14 +51,14 @@ class Pane : Form {
     IntPtr thumb;
     Native.SIZE last;
 
-    public Pane(IntPtr source, Rectangle at) {
+    public Pane(IntPtr source, Rectangle at, string title) {
         this.source = source; this.at = at;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         AutoScaleMode = AutoScaleMode.None;
         ShowInTaskbar = false;
         BackColor = Color.Black;
-        Text = "mpv-bridge mirror";
+        Text = title;
         Cursor = new Cursor(new Bitmap(1, 1).GetHicon());
         MouseDown += delegate { Native.SetForegroundWindow(source); };
     }
@@ -58,10 +68,8 @@ class Pane : Form {
     }
     protected override void OnShown(EventArgs e) {
         base.OnShown(e);
-        // To the top, but not kept there: other windows can still be brought up
-        // on these screens, as they can over the player.
-        Native.SetWindowPos(Handle, new IntPtr(-1), at.X, at.Y, at.Width, at.Height, 0x10);
-        Native.SetWindowPos(Handle, new IntPtr(-2), at.X, at.Y, at.Width, at.Height, 0x10);
+        Native.SetWindowPos(Handle, IntPtr.Zero, at.X, at.Y, at.Width, at.Height, 0x14);
+        Program.Raise(Handle);
         Native.DwmRegisterThumbnail(Handle, source, out thumb);
         Fit();
     }
@@ -88,9 +96,43 @@ class Pane : Form {
 }
 
 static class Program {
+    // Windows keeps whatever is in use above anything another program raises, and
+    // that is the browser the button was just pressed in. So the player has to
+    // become the one in use - which is also what makes Esc reach it.
+    public static void Front(IntPtr h) {
+        Raise(h);
+        uint me = Native.GetCurrentThreadId(), user = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), IntPtr.Zero);
+        bool joined = user != 0 && user != me && Native.AttachThreadInput(me, user, true);
+        Native.BringWindowToTop(h);
+        Native.SetForegroundWindow(h);
+        if (joined) Native.AttachThreadInput(me, user, false);
+    }
+
+    // To the top, but not kept there: other windows can still be brought up over it.
+    public static void Raise(IntPtr h) {
+        if (Native.IsIconic(h)) Native.ShowWindowAsync(h, 4);
+        Native.SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x13);
+        Native.SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x13);
+    }
+
+    static int RaiseAll(string title) {
+        IntPtr player = Native.FindWindowW(null, title);
+        if (player == IntPtr.Zero) return 1;
+        Front(player);
+        var s = new System.Text.StringBuilder(256);
+        Native.EnumWindows(delegate(IntPtr h, IntPtr p) {
+            s.Length = 0;
+            Native.GetWindowTextW(h, s, 256);
+            if (s.ToString() == title + " mirror") Raise(h);
+            return true;
+        }, IntPtr.Zero);
+        return 0;
+    }
+
     [STAThread]
     static int Main(string[] a) {
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
+        if (a.Length > 1 && a[1] == "raise") return RaiseAll(a[0]);
         bool small = a.Length > 1 && a[1] == "small";
         IntPtr src = IntPtr.Zero;
         var t = Stopwatch.StartNew();
@@ -102,13 +144,14 @@ static class Program {
         }
         // Where the player ends up, not where its window is first created.
         System.Threading.Thread.Sleep(250);
+        if (!small) Front(src);
         IntPtr home = Native.MonitorFromWindow(src, 2);
         var panes = new List<Pane>();
         Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr m, IntPtr dc, ref Native.RECT r, IntPtr p) {
             if (m != home) {
                 var at = new Rectangle(r.L, r.T, r.R - r.L, r.B - r.T);
                 if (small) at = new Rectangle(r.L + 40, r.T + 40, 320, 200);
-                panes.Add(new Pane(src, at));
+                panes.Add(new Pane(src, at, a[0] + " mirror"));
             }
             return true;
         }, IntPtr.Zero);

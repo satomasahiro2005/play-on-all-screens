@@ -116,6 +116,13 @@ async function play(item, at) {
   warm();
 }
 
+// Asked for by somebody, as opposed to the list moving along by itself: the
+// player comes to the front. A new one does that on its own.
+function start(item, at) {
+  if (player.running) player.raise();
+  play(item, at);
+}
+
 // It stays in the list and says why; playback goes on to the next one.
 function failed(item, why) {
   log("ITEM-FAIL", item.url, why);
@@ -251,7 +258,7 @@ async function name(item) {
 function put(entries, where) {
   const out = store.add(entries, where === "end" ? "end" : "next");
   for (const x of out) x.error = "";
-  if (where === "now") play(out[0]);
+  if (where === "now") start(out[0]);
   push();
   out.forEach(name);
   warm();
@@ -310,7 +317,7 @@ const COMMANDS = {
     if (phase === "closed") {
       const { item, pos } = store.resume();
       if (!item) return { ok: false, error: "The queue is empty" };
-      play(item, pos);
+      start(item, pos);
       return;
     }
     await player.send("set_property", "pause", !player.paused);
@@ -323,7 +330,7 @@ const COMMANDS = {
   async mute() { muted = !muted; await player.send("set_property", "mute", muted); },
   repeat(b) { if (["off", "all", "one"].includes(b.value)) { store.repeat = b.value; store.save(); } },
   shuffle: () => ({ ok: true, count: store.shuffle() }),
-  play(b) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; play(x); },
+  play(b) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; start(x, phase === "closed" && x.key === store.current && !store.done ? store.pos : 0); },
   next_up(b) { const x = store.get(b.key); if (x) store.at >= 0 && store.index(x.key) <= store.at ? put([{ url: x.url, id: x.id, title: x.title, gain: x.gain }], "next") : store.move(x.key, (store.items[store.at + 1] || {}).key); },
   move: (b) => { store.move(b.key, b.before || null); },
   remove(b) {
