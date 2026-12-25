@@ -131,7 +131,7 @@ chrome.runtime.onMessage.addListener((req, sender, reply) => {
   else if (req.type === "wake") host({ action: "wake", url: (req.tab && req.tab.url) || "" }).then(reply);
   else if (req.type === "pause") pauseTab(req.tab.id).then(() => reply({ ok: true }));
   else if (req.type === "signin") {
-    collectCookies("https://www.youtube.com/").then((cookies) => fetch(SERVER + "/api/warm", { method: "POST", body: JSON.stringify({ cookies }) }))
+    collectCookies("https://www." + req.site + "/").then((cookies) => fetch(SERVER + "/api/warm", { method: "POST", body: JSON.stringify({ cookies }) }))
       .then(() => reply({ ok: true }), (e) => reply({ ok: false, error: String(e) }));
   } else return false;
   return true;

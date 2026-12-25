@@ -2,14 +2,16 @@ const $ = (id) => document.getElementById(id);
 const buttons = [...document.querySelectorAll("[data-where]")];
 const ask = (msg) => chrome.runtime.sendMessage(msg).catch((e) => ({ ok: false, error: String(e) }));
 let tab = null;
-let refused = "";              // the entry YouTube wants a signed-in viewer for
+let refused = null;            // { key, site }: an entry that needs a signed-in viewer
+const NAMES = { "youtube.com": "YouTube", "nicovideo.jp": "Niconico" };
+const access = (site) => ({ permissions: ["cookies"], origins: ["*://*." + site + "/*"] });
 
 $("install").onclick = () => { chrome.tabs.create({ url: "welcome.html" }); window.close(); };
 $("signin").onclick = async () => {
-  const key = refused;
-  if (!(await chrome.permissions.request({ permissions: ["cookies"] }))) return;
+  const { key, site } = refused;
+  if (!(await chrome.permissions.request(access(site)))) return;
   $("signin").hidden = true;
-  await ask({ type: "signin" });
+  await ask({ type: "signin", site });
   $("remote").contentWindow.postMessage({ play: key }, "*");
 };
 
@@ -20,8 +22,12 @@ addEventListener("message", (e) => {
   if (e.data.started && tab) ask({ type: "pause", tab });
   if (typeof e.data.count !== "number") return;
   queued(e.data.count);
-  refused = e.data.refused || "";
-  $("signin").hidden = !refused || !!chrome.cookies;
+  refused = NAMES[(e.data.refused || {}).site] ? e.data.refused : null;
+  if (!refused) $("signin").hidden = true;
+  else chrome.permissions.contains(access(refused.site)).then((has) => {
+    $("signin").textContent = "Use my " + NAMES[refused.site] + " sign-in";
+    $("signin").hidden = has;
+  });
   chrome.storage.local.set({ count: e.data.count });
 });
 
@@ -46,9 +52,10 @@ async function start() {
   const playable = /^https?:/.test(url);
   for (const b of buttons) b.disabled = !playable;
 
-  // Opening this is a good sign that the video in the tab is about to be asked
-  // for, so finding out where it is starts now.
-  const r = await ask({ type: "wake", tab });
+  // Opening this on a video is a good sign that it is about to be asked for, so
+  // finding out where it is starts now. Other pages are nobody's business yet.
+  const video = /^https:\/\/([\w-]+\.)*(youtube\.com|youtu\.be|nicovideo\.jp)\//.test(url);
+  const r = await ask({ type: "wake", tab: video ? tab : null });
   if (r && r.ok) $("remote").src = r.page;
   else if (r && /native messaging host/i.test(r.error || "")) {
     document.body.classList.add("missing");

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Play on all screens",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "description": "Play the video in this tab on every connected screen",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu093kAwGxZNAhdGQFIaU9i+XEgmIdO4oykC0vrL9pXBNyPfPzdS9b5PtG7jJ8tH2rG6hGmFc9urpA2A28MNyuYgBk77N3X2w7kC07mNTFOMKbVC2HLVyK2XiOzVf07qOP0YEUw1Se6XOmy2sM0h9639NKNqd8fEtCw45SexdAvVM0t1CTYclviOnqypz6WbmWJbqFQX7agfk7itLv+Oivh2jTlheU1Br2PCM9BNLvygtHjDw0AG98yI7JFXsDyXKh5Le4Eiuesv7efziYz3yVDViBmNOurk5uj8r3brFI1wR4IBn3yyWlzO7qkajc2cqFrpPe3YFBkvySU/tAPTWqQIDAQAB",
   "permissions": [
@@ -11,8 +11,6 @@
     "storage"
   ],
   "host_permissions": [
-    "*://*.youtube.com/*",
-    "*://*.nicovideo.jp/*",
     "http://127.0.0.1/*"
   ],
   "action": {
@@ -36,14 +34,18 @@
       "description": "Play the video in this tab now"
     }
   },
-  "optional_permissions": [
-    "cookies"
-  ],
   "icons": {
     "16": "icons/16.png",
     "32": "icons/32.png",
     "48": "icons/48.png",
     "128": "icons/128.png"
   },
-  "homepage_url": "https://github.com/satomasahiro2005/mpv-bridge"
+  "homepage_url": "https://github.com/satomasahiro2005/mpv-bridge",
+  "optional_permissions": [
+    "cookies"
+  ],
+  "optional_host_permissions": [
+    "*://*.youtube.com/*",
+    "*://*.nicovideo.jp/*"
+  ]
 }

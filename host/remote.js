@@ -92,7 +92,7 @@ function render() {
   // The extension's popup, which this sits in, has buttons that depend on it.
   if (parent !== window) {
     const no = list.items.find((x) => /sign in|log in|members|confirm your age|needs to be reloaded/i.test(x.error));
-    parent.postMessage({ count: s.count, refused: no ? no.key : "" }, "*");
+    parent.postMessage({ count: s.count, refused: no ? { key: no.key, site: no.id ? "youtube.com" : "nicovideo.jp" } : null }, "*");
   }
 }
 
