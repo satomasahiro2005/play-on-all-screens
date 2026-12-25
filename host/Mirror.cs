@@ -29,7 +29,12 @@ static class Native {
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int how);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint what);
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+    public delegate void EventProc(IntPtr hook, uint e, IntPtr h, int o, int c, uint thread, uint time);
+    [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint from, uint to, IntPtr mod, EventProc f, uint pid, uint thread, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
@@ -131,14 +136,6 @@ static class Program {
         Native.SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x13);
     }
 
-    static bool Full(IntPtr h, bool small) {
-        Native.RECT r;
-        if (Native.IsIconic(h) || !Native.GetWindowRect(h, out r)) return false;
-        if (small) return true;
-        var s = Screen.FromHandle(h).Bounds;
-        return r.L <= s.Left && r.T <= s.Top && r.R >= s.Right && r.B >= s.Bottom;
-    }
-
     static int RaiseAll(string title) {
         IntPtr player = Native.FindWindowW(null, title);
         if (player == IntPtr.Zero) return 1;
@@ -183,19 +180,27 @@ static class Program {
         Console.Out.Flush();
         if (panes.Count == 0) return 0;
         foreach (var p in panes) p.Show();
-        // Out of full screen, or minimized, the player is one ordinary window and
-        // the other screens are given back; they follow it in again.
-        int away = 0;
+        // Called up from the taskbar or with Alt+Tab, the player brings the other
+        // screens along. A click on the picture itself does not: there may be
+        // windows in front of it elsewhere, and they are there on purpose.
+        Native.EventProc came = delegate(IntPtr hook, uint e, IntPtr h, int o, int c, uint thread, uint time) {
+            if (h != src) return;
+            Point at;
+            Native.GetCursorPos(out at);
+            IntPtr under = Native.GetAncestor(Native.WindowFromPoint(at), 2);
+            bool onPicture = under == src || panes.Exists(delegate(Pane p) { return p.Handle == under; });
+            if (onPicture && Native.GetAsyncKeyState(1) < 0) return;
+            foreach (var p in panes) Raise(p.Handle);
+        };
+        Native.SetWinEventHook(3, 3, IntPtr.Zero, came, 0, 0, 0);
         var timer = new Timer { Interval = 200 };
         timer.Tick += delegate {
             if (!Native.IsWindow(src)) { Application.Exit(); return; }
-            away = Full(src, small) ? 0 : away + 1;
-            if (away == 0 && !panes[0].Visible) foreach (var p in panes) { p.Show(); Raise(p.Handle); }
-            if (away == 2) foreach (var p in panes) p.Hide();
             foreach (var p in panes) p.Fit();
         };
         timer.Start();
         Application.Run();
+        GC.KeepAlive(came);
         return 0;
     }
 }

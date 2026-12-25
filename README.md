@@ -25,7 +25,7 @@ The app is not code-signed, so Windows may warn about it. Choose More info, then
 | Play now, Play next, Add to queue | In the popup. `Alt+M` is Play now |
 | Phone remote | Scan the QR code in the popup, or type the address next to it |
 | Reorder, remove | Drag the handle. On a phone, swipe right to play next, left to remove |
-| Leave full screen | Double-click the picture. The other screens clear too. The corners button, in the popup or on the phone, brings everything back |
+| Work in front of it | Put any window on top. Click mpv in the taskbar to bring every screen back to the front |
 | Close the player | `Esc`. The queue and your place in it are kept |
 
 Anyone on your network can open the phone remote. It has no password.
