@@ -75,6 +75,7 @@ let launching = null;
 let muted = false;
 let expanding = 0;               // playlists being read
 let duration = 0;
+let live = false;
 
 async function play(item, at) {
   const mine = ++gen;
@@ -82,6 +83,7 @@ async function play(item, at) {
   item.error = "";
   phase = "loading";
   duration = 0;
+  live = false;
   store.setCurrent(item.key, at || 0);
   push();
   if (!player.running && !launching) {
@@ -104,6 +106,7 @@ async function play(item, at) {
   if (stale()) return;
   if (m.title && m.title !== item.title) { item.title = m.title; store.changed(); }
   duration = m.duration;
+  live = m.live;
   if (duration && at > duration - 3) at = 0;   // left at the very end: from the top
   media.play(m);
   const ok = await player.load(m, at || 0, item.gain);
@@ -121,6 +124,15 @@ async function play(item, at) {
 function start(item, at) {
   if (player.running) player.raise();
   play(item, at);
+}
+
+// An entry was asked for. The one that is already on only has to be seen: it is
+// what pressing the button twice looks like.
+function pick(x) {
+  const same = x.key === store.current;
+  if (!same || phase === "closed") return start(x, same && !store.done ? store.pos : 0);
+  player.raise();
+  if (player.paused) player.send("set_property", "pause", false);
 }
 
 // It stays in the list and says why; playback goes on to the next one.
@@ -258,7 +270,7 @@ async function name(item) {
 function put(entries, where) {
   const out = store.add(entries, where === "end" ? "end" : "next");
   for (const x of out) x.error = "";
-  if (where === "now") start(out[0]);
+  if (where === "now") pick(out[0]);
   push();
   out.forEach(name);
   warm();
@@ -323,6 +335,8 @@ const COMMANDS = {
     await player.send("set_property", "pause", !player.paused);
   },
   next() { if (phase === "closed") return; advance(true); },
+  // Back to now, after a pause.
+  live() { const cur = store.get(store.current); if (live && cur && phase !== "closed") play(cur); },
   prev() { if (phase === "closed") return; const b = store.before(); if (b) play(b); else player.seek(0); },
   async seek(b) { if (Number.isFinite(b.value)) { const p = player.seek(b.value); push(); await p; } },
   nudge: (b) => nudge(Number(b.value) || 0),
@@ -330,7 +344,7 @@ const COMMANDS = {
   async mute() { muted = !muted; await player.send("set_property", "mute", muted); },
   repeat(b) { if (["off", "all", "one"].includes(b.value)) { store.repeat = b.value; store.save(); } },
   shuffle: () => ({ ok: true, count: store.shuffle() }),
-  play(b) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; start(x, phase === "closed" && x.key === store.current && !store.done ? store.pos : 0); },
+  play(b) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; pick(x); },
   next_up(b) { const x = store.get(b.key); if (x) store.at >= 0 && store.index(x.key) <= store.at ? put([{ url: x.url, id: x.id, title: x.title, gain: x.gain }], "next") : store.move(x.key, (store.items[store.at + 1] || {}).key); },
   move: (b) => { store.move(b.key, b.before || null); },
   remove(b) {
@@ -375,7 +389,7 @@ function state() {
     index: store.at, count: store.items.length,
     volume: store.volume, muted, repeat: store.repeat, expanding,
     undo: store.undoState ? store.undoState.what : "",
-    remote: address, screens: player.screens, size: shown.size, drops: shown.drops,
+    live, remote: address, screens: player.screens, size: shown.size, drops: shown.drops,
   };
 }
 
@@ -405,7 +419,7 @@ setInterval(async () => {
   const t = await player.position();
   if (typeof t !== "number" || phase !== "playing") return;
   shown.pos = store.pos = t;
-  if (!duration) duration = (await player.get("duration")) || 0;
+  if (!duration && !live) duration = (await player.get("duration")) || 0;
   if (ticks++ % 5 === 0) {
     store.save();
     const [w, h, d] = await Promise.all(["video-params/w", "video-params/h", "frame-drop-count"].map((x) => player.get(x)));

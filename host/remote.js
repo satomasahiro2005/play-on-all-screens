@@ -58,9 +58,11 @@ function render() {
   $("bar").hidden = !s.count || (parent !== window && s.phase === "closed");
   $("note").textContent = s.expanding ? "Loading the playlist" : s.count ? "" : "Nothing queued";
   $("note").hidden = !s.expanding && !!s.count;
-  if (holding !== "seek") { $("tpos").textContent = clock(s.pos); $("seek").value = s.duration ? (s.pos / s.duration) * 1000 : 0; fill($("seek")); }
-  $("tdur").textContent = clock(s.duration);
-  $("seek").disabled = s.phase === "closed";
+  if (holding !== "seek") { $("tpos").textContent = s.live ? "LIVE" : clock(s.pos); $("seek").value = s.duration ? (s.pos / s.duration) * 1000 : 0; fill($("seek")); }
+  $("tdur").textContent = s.live ? "" : clock(s.duration);
+  $("seek").disabled = s.phase === "closed" || s.live;
+  $("seek").style.visibility = s.live ? "hidden" : "";
+  $("tpos").title = s.live ? "Back to live" : "";
   if (holding !== "vol") { $("vol").value = s.muted ? 0 : s.volume; fill($("vol")); }
   $("waves").setAttribute("d", s.muted ? "M16 10l4 4M20 10l-4 4" : "M15.5 9.5a3.6 3.6 0 0 1 0 5M18 7a7 7 0 0 1 0 10");
   $("playpath").setAttribute("d", s.phase === "loading" || (s.phase === "playing" && !s.paused) ? PAUSE : PLAY);
@@ -89,7 +91,7 @@ function render() {
   mark();
   // The extension's popup, which this sits in, has buttons that depend on it.
   if (parent !== window) {
-    const no = list.items.find((x) => /sign in|log in|members|confirm your age/i.test(x.error));
+    const no = list.items.find((x) => /sign in|log in|members|confirm your age|needs to be reloaded/i.test(x.error));
     parent.postMessage({ count: s.count, refused: no ? no.key : "" }, "*");
   }
 }
@@ -237,6 +239,7 @@ $("next").onclick = () => cmd("next");
 $("prev").onclick = () => cmd("prev");
 $("mute").onclick = () => cmd("mute");
 $("stop").onclick = () => cmd("stop");
+$("tpos").onclick = () => { if (state.live) begin("live"); };
 $("shuffle").onclick = async () => { const r = await cmd("shuffle"); if (r.count) toast("Shuffled", true); };
 $("repeat").onclick = () => cmd("repeat", { value: { off: "all", all: "one", one: "off" }[state.repeat] });
 $("clear").onclick = async () => { const r = await cmd("clear"); if (r.count) toast(r.count + " removed", true); };

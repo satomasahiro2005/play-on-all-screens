@@ -59,29 +59,33 @@ class Store {
   get at() { return this.current ? this.index(this.current) : -1; }
   upcoming() { return this.items.slice(this.at + 1); }
 
-  // where: "next" (right after the one on screen) or "end".
-  // Returns the entries the caller asked for, whether they were new or already
-  // waiting. A second tap on the same link moves or keeps the waiting copy
-  // instead of queueing it twice.
-  add(entries, where) {
-    const out = [];
-    const fresh = [];
-    const waiting = new Map(this.upcoming().map((x) => [x.url, x]));
+  // One entry per video. A link that is in the list already gives back that
+  // entry: one that has been played, or that is wanted sooner, is moved. The one
+  // on screen stays where it is.
+  gather(entries, sooner) {
+    const out = [], fresh = [];
     for (const e of entries) {
       if (out.some((x) => x.url === e.url)) continue;
-      const have = waiting.get(e.url);
-      if (have) {
-        out.push(have);
-        if (where === "next") {
-          this.items.splice(this.items.indexOf(have), 1);
-          fresh.push(have);
+      let it = this.items.find((x) => x.url === e.url);
+      if (!it) fresh.push(it = Object.assign({ title: "", id: "", gain: null }, e, { key: this.newKey() }));
+      else {
+        if (typeof e.gain === "number") it.gain = e.gain;
+        const i = this.items.indexOf(it);
+        if (it.key !== this.current && (sooner || i < this.at)) {
+          this.items.splice(i, 1);
+          it.played = false;
+          fresh.push(it);
         }
-        continue;
       }
-      const item = Object.assign({ title: "", id: "", gain: null }, e, { key: this.newKey() });
-      out.push(item);
-      fresh.push(item);
+      out.push(it);
     }
+    return { out, fresh };
+  }
+
+  // where: "next" (right after the one on screen) or "end". Returns the entries
+  // the caller asked for, whether they were new or not.
+  add(entries, where) {
+    const { out, fresh } = this.gather(entries, where === "next");
     if (where === "next") this.items.splice(this.at + 1, 0, ...fresh);
     else this.items.push(...fresh);
     this.changed();
@@ -90,14 +94,8 @@ class Store {
 
   // The rest of a playlist, arriving after its first entry is already in place.
   follow(key, entries) {
+    const { fresh } = this.gather(entries.filter((e) => e.url !== (this.get(key) || {}).url), false);
     const at = this.index(key);
-    const waiting = new Set(this.upcoming().map((x) => x.url));
-    const fresh = [];
-    for (const e of entries) {
-      if (waiting.has(e.url)) continue;
-      waiting.add(e.url);
-      fresh.push(Object.assign({ title: "", id: "", gain: null }, e, { key: this.newKey() }));
-    }
     this.items.splice(at < 0 ? this.items.length : at + 1, 0, ...fresh);
     this.changed();
     return fresh.length;

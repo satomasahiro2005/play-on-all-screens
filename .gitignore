@@ -17,3 +17,6 @@ dist/
 # written by scripts/install.ps1
 host/ai.nemut.mpv_bridge.json
 host/config.json
+
+# mpv, yt-dlp and Node.js when they are kept with the app
+bin/

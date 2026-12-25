@@ -169,6 +169,10 @@ class Player extends EventEmitter {
     this.wanted = null;
     const options = { "force-media-title": m.title || "", start: String(at > 1 && !m.live ? at : 0), "volume-gain": String(gain || 0) };
     if (m.audio) options["audio-files"] = m.audio;
+    // Live comes in pieces of up to five seconds. Three back from the newest is
+    // the usual place to start; two is five seconds closer and still never ran
+    // dry. Starting on the newest one did.
+    if (m.live) options["demuxer-lavf-o"] = "live_start_index=-2";
     const shown = new Promise((res) => {
       let entry = null;
       const done = (v) => {

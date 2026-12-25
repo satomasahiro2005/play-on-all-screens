@@ -36,10 +36,24 @@ test("the same link twice is one entry; 'next' moves the waiting one", () => {
   assert.equal(names(s), "adbc");
 });
 
-test("something already played can be queued again", () => {
+test("something already played moves when it is queued again", () => {
   const s = make("abc", "c");
+  s.items[0].played = true;
   s.add([v("a")], "end");
-  assert.equal(names(s), "abca");
+  assert.equal(names(s), "bca");
+  assert.equal(s.items[2].played, false);
+  s.add([v("b")], "next");
+  assert.equal(names(s), "cba");
+});
+
+test("the one on screen is not added again, however it is asked for", () => {
+  const s = make("abc", "b");
+  for (const where of ["next", "end"]) {
+    assert.equal(s.add([v("b")], where)[0].key, s.current);
+    assert.equal(names(s), "abc");
+  }
+  s.follow(key(s, "a"), [v("b"), v("c"), v("d")]);
+  assert.equal(names(s), "adbc");
 });
 
 test("adding to a list that has not started goes to the top for next", () => {

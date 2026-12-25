@@ -207,6 +207,11 @@ class Remote {
   }
 }
 
+// YouTube turning away everyone at this address who is not signed in. It lasts
+// hours, so until it is likely over the session goes first, not last.
+const TURNED_AWAY = /not a bot/i;
+const TURNED_AWAY_FOR = 3 * 3600 * 1000;
+
 // How long a link may be refused before it is taken for dead.
 Remote.patience = 12000;
 
@@ -217,6 +222,7 @@ class Media {
     Object.assign(this, opts);
     this.remotes = new Map();               // "<hash>/v" -> Remote
     this.known = new Map();                 // page url -> { at, promise }
+    this.turnedAway = 0;                    // when a signed-out request last was
     fs.mkdirSync(this.dir, { recursive: true });
     if (this.ytdlp) this.ready();
   }
@@ -235,19 +241,27 @@ class Media {
   // look up: it reads its links from stdin and does nothing until that closes.
   ready() {
     let out = "", err = "";
+    const jar = this.sessionFirst() ? this.cookies() : "";
     const p = spawn(this.ytdlp, [
       "--ignore-config", "--no-warnings", "--encoding", "utf-8", "--js-runtimes", "node:" + process.execPath,
-      // The lists it would fetch besides are for formats that are not used here.
-      "--extractor-args", "youtube:skip=hls,dash,translated_subs", ...describe(this.height), "--batch-file", "-",
+      // Lists of formats that are not used here. HLS is: a live stream has nothing else.
+      "--extractor-args", "youtube:skip=dash,translated_subs", ...describe(this.height), ...(jar ? ["--cookies", jar] : []), "--batch-file", "-",
     ], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     p.stdout.setEncoding("utf8").on("data", (d) => { out += d; });
     p.stderr.setEncoding("utf8").on("data", (d) => { err += d; });
     p.stdin.on("error", () => {});
     const end = new Promise((res) => {
       p.on("error", (e) => res({ ok: false, out: "", err: String(e) }));
-      p.on("close", (code) => { if (this.spare && this.spare.p === p) this.spare = null; res({ ok: code === 0, out, err }); });
+      p.on("close", (code) => { if (jar) fs.unlink(jar, () => {}); if (this.spare && this.spare.p === p) this.spare = null; res({ ok: code === 0, out, err }); });
     });
     this.spare = { p, end };
+  }
+
+  sessionFirst() { return Date.now() - this.turnedAway < TURNED_AWAY_FOR; }
+  noteRefusal(err) {
+    if (!TURNED_AWAY.test(err) || this.sessionFirst()) return;
+    this.turnedAway = Date.now();
+    if (this.spare) this.spare.p.kill();
   }
 
   quick(url) {
@@ -275,18 +289,20 @@ class Media {
   }
 
   // Signed out first: it is what works for nearly everything and it keeps the
-  // session out of it. The session is for what refuses without one.
+  // session out of it. The session is for what refuses without one - or for
+  // everything, while YouTube is refusing everything.
   async ask(url, args) {
     if (!this.ytdlp) throw new Error("yt-dlp is not installed");
     let last = "";
-    for (const signedIn of [false, true, true]) {
+    for (const signedIn of this.sessionFirst() ? [true, false] : [false, true, true]) {
       const jar = signedIn ? this.cookies() : "";
-      if (signedIn && !jar) break;
+      if (signedIn && !jar) continue;
       const r = await this.run([...(jar ? ["--cookies", jar] : []), ...args, "--", url]);
       if (jar) fs.unlink(jar, () => {});
       if (r.ok && r.out.trim()) return r.out.trim().split(/\r?\n/);
       last = (r.err.split(/\r?\n/).find((l) => /ERROR/.test(l)) || r.err || "").trim();
       this.log("RESOLVE-FAIL", signedIn ? "(signed in)" : "", last.slice(0, 160));
+      if (!signedIn) this.noteRefusal(last);
       if (/Private video|removed by the uploader|has been terminated|Unsupported URL/i.test(last)) break;
     }
     throw new Error(last.replace(/^ERROR:\s*(\[[^\]]*\]\s*)?/, "").slice(0, 120) || "Couldn't load this video");
@@ -294,7 +310,9 @@ class Media {
 
   async resolve(url) {
     const t0 = Date.now();
+    const first = this.sessionFirst();
     const q = await this.quick(url);
+    if (!q.ok && !first) this.noteRefusal(q.err);
     const lines = q.ok && q.out.trim() ? q.out.trim().split(/\r?\n/) : await this.ask(url, describe(this.height));
     const [head, formats, ...urls] = lines;
     const info = JSON.parse(head);
@@ -309,7 +327,8 @@ class Media {
     }));
     const wait = Math.max(0, ...src.map((x) => x.from)) - Date.now();
     this.log("RESOLVE", Date.now() - t0 + "ms", wait > 0 ? "opens in " + wait + "ms" : "", src.map((s) => s.id).join("+"), String(info.title).slice(0, 60));
-    return { title: info.title || "", duration: info.duration || 0, live: !!info.is_live, src };
+    // What it calls the length of a live stream is how long it has been on.
+    return { title: info.title || "", duration: info.is_live ? 0 : info.duration || 0, live: !!info.is_live, src };
   }
 
   // Everything mpv needs to open an entry: { title, duration, video, audio }.
