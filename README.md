@@ -12,7 +12,7 @@ Needs Windows 10 or 11 (64-bit) and Chrome, Edge, Brave or Vivaldi.
 2. A setup page opens. Download the Windows app from it and run it. No administrator rights are needed.
 3. Open a YouTube video and click the extension.
 
-The app is not code-signed, so Windows may warn about it. Choose More info, then Run anyway. To remove it, go to Settings > Apps.
+The app is not code-signed, so Windows may warn about it. Choose More info, then Run anyway. If it then asks about network access, allow it: the phone remote needs it. To remove the app, go to Settings > Apps.
 
 ## Use
 
