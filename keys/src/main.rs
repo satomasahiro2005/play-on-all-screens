@@ -278,7 +278,7 @@ unsafe fn run() -> R<()> {
             while matches!(std::io::stdin().read(&mut b), Ok(n) if n > 0) {}
             q.store(true, Ordering::Relaxed);
         });
-        return front::party(front::Front::open().ok_or("no strip")?, &Default::default(), &quit);
+        return front::party(front::Front::open().ok_or("no strip")?, &std::sync::Mutex::new(front::wheel()), &quit);
     }
     let (t, name) = (Instant::now(), HSTRING::from(&title));
     let win = loop {

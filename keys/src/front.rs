@@ -80,6 +80,12 @@ fn frame(v: &[u8]) -> Vec<u8> {
     [&b"GL"[..], &[n], v, &[sum]].concat()
 }
 
+// All the colours round the strip, for when there is no picture.
+pub fn wheel() -> Vec<f32> {
+    let n = SIDE * 2 + TOP;
+    (0..n * 3).map(|i| { let h = ((i / 3) as f32 / n as f32 * 3. - (i % 3) as f32).rem_euclid(3.); (1. - h.min(3. - h)).max(0.) }).collect()
+}
+
 pub fn spots() -> Vec<Spot> {
     let (s, t) = (SIDE as f32, TOP as f32);
     let up = (0..SIDE).map(|i| (i as f32 + 0.5) / s);
