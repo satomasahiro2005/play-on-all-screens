@@ -50,6 +50,24 @@ async function collectCookies(url) {
   return out;
 }
 
+// YouTube renews part of the session every few minutes while it is open, and
+// what was handed over before then stops working. So once the user has agreed to
+// share it, the app is told of each renewal - or a video added from the phone
+// an hour later would be asked for with a session that is no longer one.
+let renewal;
+function followSession() {
+  if (!chrome.cookies || !chrome.cookies.onChanged || followSession.on) return;
+  followSession.on = true;
+  chrome.cookies.onChanged.addListener(({ cookie, removed }) => {
+    if (removed || !/PSIDTS$/.test(cookie.name) || !/(^|\.)youtube\.com$/.test(cookie.domain)) return;
+    clearTimeout(renewal);
+    renewal = setTimeout(async () => {
+      const cookies = await collectCookies(YOUTUBE);
+      fetch(SERVER + "/api/warm", { method: "POST", body: JSON.stringify({ cookies }) }).catch(() => {});
+    }, 500);
+  });
+}
+
 async function host(msg) {
   try {
     return (await chrome.runtime.sendNativeMessage(HOST, msg)) || { ok: false, error: "No reply from the host" };
@@ -133,7 +151,9 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (settings.onYouTube) youtubeButtons(true);
 });
 
+followSession();
 chrome.permissions.onAdded.addListener(async ({ origins = [] }) => {
+  followSession();
   if (!origins.some((o) => o.includes("youtube.com"))) return;
   const { settings = {} } = await chrome.storage.local.get("settings");
   if (settings.onYouTube) youtubeButtons(true);

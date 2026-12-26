@@ -52,6 +52,7 @@ function saveCookies(list) {
   const f = path.join(DATA, "cookies.txt");
   fs.writeFileSync(f + ".tmp", lines.join("\n") + "\n");
   fs.renameSync(f + ".tmp", f);
+  media.renewed();
 }
 
 // yt-dlp writes back to the file it is given and the rewrite can come back

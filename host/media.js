@@ -235,6 +235,11 @@ class Media {
     if (this.spare) { this.spare.p.kill(); this.ready(); }
   }
 
+  // The browser has renewed the session: the one waiting has the old one, or none.
+  renewed() {
+    if (this.spare && this.sessionFirst()) { this.spare.p.kill(); this.ready(); }
+  }
+
   // Starting yt-dlp costs almost a second and a half before it looks at
   // anything. So one is always already started, waiting to be told what to
   // look up: it reads its links from stdin and does nothing until that closes.
