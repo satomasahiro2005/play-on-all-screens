@@ -37,6 +37,10 @@ impl Keys {
         k.mode = k.ask(&[8, 3, 2], 3)?[3];
         k.kind = k.ask(&[0xa8, 7], 2)?[3];
         let r = k.ask(&[0xa8, 3], 2)?;
+        // Already in direct mode: the extension is on, or something died in it.
+        // Going back there would leave the keys stuck. The extension puts itself
+        // back if it is still on; otherwise this is the keyboard's own default.
+        if k.mode == 23 && r[4] & 0x80 != 0 { k.mode = 5; }
         k.ind = [r[4] & 0x7f, r[5]];
         for a in (0..N).step_by(9) {
             let n = 9.min(N - a);
@@ -95,6 +99,17 @@ impl Keys {
         self.lost = 0;
         self.last = Some(v.to_vec());
         Ok(true)
+    }
+    // The browser extension uses the same mode and turns it off when it stops.
+    fn hold(&mut self) -> R<()> {
+        let mode = self.ask(&[8, 3, 2], 3)?[3];
+        let r = self.ask(&[0xa8, 3], 2)?;
+        if mode == 23 && r[4] & 0x80 != 0 { return Ok(()); }
+        self.ask(&[0xa8, 8, 0], 2)?;
+        self.ask(&[0xa8, 4, self.ind[0] | 0x80, self.ind[1], 0, 255], 2)?;
+        self.ask(&[7, 3, 2, 23], 3)?;
+        self.last = None;
+        Ok(())
     }
     fn restore(&mut self) -> R<()> {
         self.ask(&[7, 3, 2, self.mode], 3)?;
@@ -234,8 +249,16 @@ unsafe fn run() -> R<()> {
     let mut watch = || -> R<()> {
         session.StartCapture()?;
         let (mut n, mut changed, mut t, mut prev) = (0, 0, Instant::now(), vec![]);
+        let mut held = Instant::now();
         while !quit.load(Ordering::Relaxed) && IsWindow(win).as_bool() {
             let _ = rx.recv_timeout(Duration::from_millis(250));
+            if let Some(k) = &mut keys {
+                if held.elapsed() > Duration::from_millis(700) {
+                    held = Instant::now();
+                    k.hold()?;
+                    if k.last.is_none() && !prev.is_empty() { k.show(&prev)?; }
+                }
+            }
             let mut frame = None;
             while let Ok(f) = pool.TryGetNextFrame() { frame = Some(f); } // only the newest
             let Some(f) = frame else { continue };

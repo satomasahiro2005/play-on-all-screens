@@ -19,7 +19,7 @@ class Store {
     this.pos = 0;             // seconds into it, for picking up again
     this.volume = 100;
     this.repeat = "off";      // off | all | one
-    this.keys = false;        // the picture on the keyboard too
+    this.keys = true;         // the picture on the keyboard too
     this.done = false;        // the list ran out; the current entry has been seen
     this.rev = 1;             // moves whenever the page has to redraw the list
     this.undoState = null;
@@ -35,7 +35,7 @@ class Store {
     this.pos = Number(s.pos) > 0 ? Number(s.pos) : 0;
     if (Number.isFinite(s.volume)) this.volume = Math.min(130, Math.max(0, s.volume));
     if (["off", "all", "one"].includes(s.repeat)) this.repeat = s.repeat;
-    this.keys = s.keys === true;
+    this.keys = s.keys !== false;
     this.done = !!s.done;
   }
 
