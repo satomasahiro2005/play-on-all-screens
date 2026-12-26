@@ -1,11 +1,11 @@
-// Puts one window's live picture on the keys of a Keychron J9, and a light show in
-// time with the sound on a strip around the front of the computer (front.rs).
-// Either will do.
+// Puts one window's live picture on the keys of a Keychron J9, and its edges on a
+// strip around the front of the computer (front.rs) with a light show over them, in
+// time with the sound. Either will do.
 //
 //   keys.exe <title of the window> [test | front | film]
 //   keys.exe - party
 //
-// front: only the strip. film: the edges of the picture on it, not the show.
+// front: only the strip. film: the edges of the picture without the show.
 // party: only the show, whatever is playing.
 //
 // Reads the window the way a screen recorder does, so it does not matter what
@@ -278,7 +278,7 @@ unsafe fn run() -> R<()> {
             while matches!(std::io::stdin().read(&mut b), Ok(n) if n > 0) {}
             q.store(true, Ordering::Relaxed);
         });
-        return front::party(front::Front::open().ok_or("no strip")?, &quit);
+        return front::party(front::Front::open().ok_or("no strip")?, &Default::default(), &quit);
     }
     let (t, name) = (Instant::now(), HSTRING::from(&title));
     let win = loop {
@@ -320,11 +320,12 @@ unsafe fn run() -> R<()> {
     }
     if !test && keys.is_none() && front.is_none() { return Err("no lights".into()); }
     let done = Arc::new(AtomicBool::new(false));
+    let film = Arc::new(std::sync::Mutex::new(vec![]));
     let show = if only.as_deref() == Some("film") { None } else { front.take() }.map(|f| {
-        let done = done.clone();
+        let (done, film) = (done.clone(), film.clone());
         std::thread::spawn(move || {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
-            if let Err(e) = front::party(f, &done) { eprintln!("front: {e}"); }
+            if let Err(e) = front::party(f, &film, &done) { eprintln!("front: {e}"); }
         })
     });
     let mut eye = Eye { dev, ctx, small: None };
@@ -367,10 +368,11 @@ unsafe fn run() -> R<()> {
                     if keys.is_none() { return Err(e); }
                 }
             }
-            if keys.is_none() && !test {
-                if front.is_none() { std::thread::sleep(Duration::from_millis(100)); }
-                continue;
+            if show.is_some() {
+                let Some(v) = eye.look(&rim, sway, &mut rim_tone)? else { continue };
+                if let Ok(mut f) = film.lock() { *f = v; }
             }
+            if keys.is_none() && !test { continue; }
             let Some(v) = eye.look(&at, sway, &mut tone)? else { continue };
             let byte = |v: f32| (255. * v).round() as u8;
             let v: Vec<u8> = v.chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect(); // the keyboard takes green first
