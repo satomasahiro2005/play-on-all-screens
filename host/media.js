@@ -21,12 +21,9 @@ const CACHE_LIMIT = 6 * 1024 * 1024 * 1024;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Not AV1 while there is anything else: a GTX 1060 has no decoder for it and one
-// of the screens hangs off one. Among the rest the largest picture, and VP9 only
-// between equals: some videos have it in 360p and H.264 up to 1080p.
+// The largest picture, and between equals yt-dlp's own order: AV1, VP9, H.264.
 // https before anything else: those can be fetched by range.
 const format = (h) => [
-  "bv*[height<=H][vcodec!^=?av01][protocol=https]+ba[protocol=https]",
   "bv*[height<=H][protocol=https]+ba[protocol=https]",
   "bv*[height<=H]+ba", "b[height<=H]", "b",
 ].join("/").replace(/H/g, h);
