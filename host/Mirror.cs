@@ -1,6 +1,6 @@
 // Shows one window's live picture on every other screen.
 //
-//   mirror.exe <title of the window> <the player's pipe> [small]
+//   mirror.exe <title of the window> <the player's pipe> [small [WxH+X+Y]]
 //
 // The windows here hold no video. Each is a black surface with DWM thumbnails
 // on it - the thing behind taskbar previews - so Windows composes the player's
@@ -9,7 +9,7 @@
 //
 // One thumbnail is the video without the black bars the player's own screen
 // needs, as large as this screen allows. The other is the player's controls,
-// laid along the bottom while they are up. The mouse here is passed on to the
+// while they are up; see Fit for where they go. The mouse here is passed on to the
 // player, so the controls come up and work on every screen.
 using System;
 using System.Collections.Generic;
@@ -114,7 +114,7 @@ class Pane : Form {
     public static Pane Over;
     public static bool Held;
     readonly Player player;
-    Rectangle part, shown;
+    Rectangle part, shown, barAt;
     Size size;
     bool up;
     IntPtr bar;
@@ -150,14 +150,12 @@ class Pane : Form {
         Cursor = Cursors.Default;
         idle.Stop(); idle.Start();
     }
-    int BarHeight { get { return (int)Math.Round(size.Height * Player.Bar * at.Width / Math.Max(1, size.Width)); } }
-    public bool OnBar { get { return mouse.Y >= at.Height - BarHeight; } }
+    public bool OnBar { get { return barAt.Contains(mouse); } }
 
     // From here to the same spot in the player's window.
     Point There(Point p) {
         double line = size.Height * (1 - Player.Bar);
-        int high = BarHeight;
-        if (p.Y >= at.Height - high) return new Point(p.X * size.Width / at.Width, (int)Math.Min(size.Height - 1, line + (p.Y - at.Height + high) * size.Height * Player.Bar / Math.Max(1, high)));
+        if (barAt.Contains(p)) return new Point((p.X - barAt.X) * size.Width / barAt.Width, (int)Math.Min(size.Height - 1, line + (p.Y - barAt.Y) * size.Height * Player.Bar / barAt.Height));
         if (shown.Width < 1 || shown.Height < 1) return p;
         double x = part.X + (double)(p.X - shown.X) * part.Width / shown.Width, y = part.Y + (double)(p.Y - shown.Y) * part.Height / shown.Height;
         return new Point((int)Math.Max(0, Math.Min(size.Width - 1, x)), (int)Math.Max(0, Math.Min(line - 2, y)));
@@ -174,7 +172,7 @@ class Pane : Form {
         Native.SetForegroundWindow(source);
         if (e.Button == MouseButtons.XButton1) player.Send("\"keypress\",\"MBTN_BACK\"");
         if (e.Button == MouseButtons.XButton2) player.Send("\"keypress\",\"MBTN_FORWARD\"");
-        if (e.Button != MouseButtons.Left || !up || e.Y < at.Height - BarHeight) return;
+        if (e.Button != MouseButtons.Left || !up || !barAt.Contains(e.Location)) return;
         mouse = e.Location; send = true; Tell();
         Held = true;
         player.Send("\"keydown\",\"MBTN_LEFT\"");
@@ -221,9 +219,22 @@ class Pane : Form {
         double k = Math.Min((double)at.Width / p.Width, (double)at.Height / p.Height);
         int w = (int)Math.Round(p.Width * k), h = (int)Math.Round(p.Height * k);
         shown = new Rectangle((at.Width - w) / 2, (at.Height - h) / 2, w, h);
-        Lay(thumb, p, shown, true);
-        int high = BarHeight, from = (int)Math.Round(size.Height * (1 - Player.Bar));
-        Lay(bar, Rectangle.FromLTRB(0, from, size.Width, size.Height), new Rectangle(0, at.Height - high, at.Width, high), up);
+
+        // The controls. Below the video, they go to the bottom edge. Over it, they
+        // are in the picture here too, and must not be there twice: laid exactly
+        // on themselves if the video is as wide as the window, and otherwise, as
+        // they are wider than the video, cut out of it.
+        int line = (int)Math.Round(size.Height * (1 - Player.Bar)), over = Math.Max(0, p.Bottom - line);
+        bool wide = p.Width >= size.Width - 2;
+        double scale = over > 0 && wide ? k : (double)at.Width / size.Width;
+        int high = (int)Math.Round((size.Height - line) * scale), across = (int)Math.Round(size.Width * scale);
+        int top = over == 0 ? at.Height - high : wide ? shown.Bottom - (int)Math.Round(over * k) : shown.Bottom - high;
+        barAt = new Rectangle((at.Width - across) / 2, Math.Min(top, at.Height - high), across, high);
+        var from = p;
+        var to = shown;
+        if (up && over > 0 && !wide) { from.Height -= over; to.Height -= (int)Math.Round(over * k); }
+        Lay(thumb, from, to, true);
+        Lay(bar, Rectangle.FromLTRB(0, line, size.Width, size.Height), barAt, up);
     }
     static void Lay(IntPtr id, Rectangle from, Rectangle to, bool visible) {
         var p = new Native.PROPS();
@@ -296,7 +307,10 @@ static class Program {
         Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr m, IntPtr dc, ref Native.RECT r, IntPtr p) {
             if (m != home && !(small && panes.Count > 0)) {
                 var at = new Rectangle(r.L, r.T, r.R - r.L, r.B - r.T);
-                if (small) at = new Rectangle(r.L + 40, r.T + 40, 320, 200);
+                if (small) {
+                    var g = Regex.Match(a.Length > 3 ? a[3] : "320x200+40+40", "([0-9]+)x([0-9]+)\\+([0-9]+)\\+([0-9]+)").Groups;
+                    at = new Rectangle(r.L + int.Parse(g[3].Value), r.T + int.Parse(g[4].Value), int.Parse(g[1].Value), int.Parse(g[2].Value));
+                }
                 panes.Add(new Pane(src, at, a[0] + " mirror", player));
             }
             return true;
