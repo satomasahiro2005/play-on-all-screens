@@ -65,12 +65,16 @@ impl Keys {
         Ok(())
     }
     fn reply(&self, b: &[u8], head: usize, ms: i32) -> R<Option<[u8; 32]>> {
-        for _ in 0..20 {
+        // Answers to the browser extension come here too, so go by the time and
+        // not by how many are not ours.
+        let end = Instant::now() + Duration::from_millis(ms as u64);
+        loop {
+            let left = end.saturating_duration_since(Instant::now()).as_millis() as i32;
             let mut r = [0u8; 32];
-            if self.d.read_timeout(&mut r, ms)? == 0 { return Ok(None); }
+            if self.d.read_timeout(&mut r, left)? == 0 { return Ok(None); }
             if r[..head] == b[..head] { return Ok(Some(r)); }
+            if left == 0 { return Ok(None); }
         }
-        Ok(None)
     }
     // A reply goes missing now and then. Nothing here minds being sent twice.
     fn ask(&self, b: &[u8], head: usize) -> R<[u8; 32]> {
