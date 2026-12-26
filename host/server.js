@@ -345,7 +345,13 @@ const COMMANDS = {
   nudge: (b) => nudge(Number(b.value) || 0),
   volume: (b) => Number.isFinite(b.value) && volume(b.value),
   async mute() { muted = !muted; await player.send("set_property", "mute", muted); },
-  keys() { store.keys = !store.keys; store.save(); player.lights(store.keys); },
+  keys() {
+    if (!KEYS) return;
+    store.keys = !store.keys;
+    store.save();
+    player.lights(store.keys);
+    player.send("show-text", "Keyboard lights " + (store.keys ? "on" : "off"));
+  },
   repeat(b) { if (["off", "all", "one"].includes(b.value)) { store.repeat = b.value; store.save(); } },
   shuffle: () => ({ ok: true, count: store.shuffle() }),
   play(b, here) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; pick(x, here); },
@@ -370,7 +376,7 @@ async function command(b, here) {
   warm();
   return r && r.ok !== undefined ? r : { ok: true };
 }
-player.on("key", (name) => { if (["next", "prev", "stop"].includes(name)) command({ name }).catch((e) => log("KEY-FAIL", name, String(e))); });
+player.on("key", (name) => { if (["next", "prev", "stop", "keys"].includes(name)) command({ name }).catch((e) => log("KEY-FAIL", name, String(e))); });
 
 // ------------------------------------------------------ what a page sees ---
 
