@@ -67,6 +67,8 @@ function render() {
   $("waves").setAttribute("d", s.muted ? "M16 10l4 4M20 10l-4 4" : "M15.5 9.5a3.6 3.6 0 0 1 0 5M18 7a7 7 0 0 1 0 10");
   $("playpath").setAttribute("d", s.phase === "loading" || (s.phase === "playing" && !s.paused) ? PAUSE : PLAY);
   $("play").firstElementChild.style.strokeWidth = $("playpath").getAttribute("d") === PAUSE ? 3 : "";
+  $("keys").hidden = s.keys === null || s.keys === undefined;
+  $("keys").classList.toggle("on", !!s.keys);
   $("repeat").classList.toggle("on", s.repeat !== "off");
   $("one").style.display = s.repeat === "one" ? "" : "none";
   $("repeat").title = { off: "Repeat", all: "Repeating all", one: "Repeating one" }[s.repeat];
@@ -241,6 +243,7 @@ $("mute").onclick = () => cmd("mute");
 $("stop").onclick = () => cmd("stop");
 $("tpos").onclick = () => { if (state.live) begin("live"); };
 $("shuffle").onclick = async () => { const r = await cmd("shuffle"); if (r.count) toast("Shuffled", true); };
+$("keys").onclick = () => cmd("keys");
 $("repeat").onclick = () => cmd("repeat", { value: { off: "all", all: "one", one: "off" }[state.repeat] });
 $("clear").onclick = async () => { const r = await cmd("clear"); if (r.count) toast(r.count + " removed", true); };
 $("showqr").onclick = () => { $("qr").hidden = false; };

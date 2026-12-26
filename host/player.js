@@ -132,6 +132,7 @@ class Player extends EventEmitter {
     if (!(await this.connect(10000))) throw new Error("mpv didn't start");
     this.log("LAUNCH", s.w + "x" + s.h, s.gpu);
     this.mirror();
+    this.lights();
   }
 
   mirror() {
@@ -141,6 +142,20 @@ class Player extends EventEmitter {
     m.on("error", (e) => this.log("MIRROR-FAIL", String(e)));
     m.stdout.once("data", (d) => { this.screens = 1 + (parseInt(d, 10) || 0); this.log("MIRROR", this.screens + " screens"); this.emit("change"); m.stdout.destroy(); });
     m.unref();
+  }
+
+  // The picture on the keys of a Keychron J9 (keys/). It puts the lights back
+  // when its input closes, so it also does when this process goes away.
+  lights(on = this.keys) {
+    this.keys = on;
+    if (this.lit) { this.lit.stdin.end(); this.lit = null; }
+    const exe = path.join(__dirname, "keys.exe");
+    if (!on || !this.running || !fs.existsSync(exe)) return;
+    const k = this.lit = spawn(exe, [this.title, ...(this.dry ? ["test"] : [])], { windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
+    k.stdin.on("error", () => {});
+    k.on("error", (e) => this.log("KEYS-FAIL", String(e)));
+    k.stderr.on("data", (d) => this.log("KEYS", String(d).trim()));
+    k.on("exit", () => { if (this.lit === k) this.lit = null; });
   }
 
   // Full screen again and over whatever has been opened on top of it since.

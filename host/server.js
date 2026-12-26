@@ -29,6 +29,7 @@ const CONFIG = Object.assign(
 const EXT = (() => { try { return fs.readFileSync(path.join(HERE, "extension_id.txt"), "utf8").match(/[a-p]{32}/g) || []; } catch (e) { return []; } })();
 const PORT = Number(process.env.MPVB_PORT || CONFIG.queuePort);
 const LOG = path.join(DATA, "server.log");
+const KEYS = fs.existsSync(path.join(HERE, "keys.exe"));
 
 fs.mkdirSync(DATA, { recursive: true });
 try { if (fs.statSync(LOG).size > 2e6) fs.renameSync(LOG, LOG + ".old"); } catch (e) {}
@@ -66,6 +67,7 @@ function cookies() {
 const store = new Store(path.join(DATA, "list.json"));
 const media = new Media({ dir: path.join(DATA, "media"), ytdlp: tools.find("yt-dlp", CONFIG.ytdlp), port: PORT, log, cookies });
 const player = new Player({ mpv: tools.find("mpv", CONFIG.mpv), pipe: process.env.MPVB_PIPE || "mpvb", log, dry: DRY });
+player.keys = store.keys;
 
 // ------------------------------------------------------------- playing ---
 
@@ -343,6 +345,7 @@ const COMMANDS = {
   nudge: (b) => nudge(Number(b.value) || 0),
   volume: (b) => Number.isFinite(b.value) && volume(b.value),
   async mute() { muted = !muted; await player.send("set_property", "mute", muted); },
+  keys() { store.keys = !store.keys; store.save(); player.lights(store.keys); },
   repeat(b) { if (["off", "all", "one"].includes(b.value)) { store.repeat = b.value; store.save(); } },
   shuffle: () => ({ ok: true, count: store.shuffle() }),
   play(b, here) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; pick(x, here); },
@@ -388,7 +391,7 @@ function state() {
     phase, paused: player.paused, pos: phase === "closed" ? store.pos : shown.pos, duration,
     key: store.current, title: cur ? cur.title || cur.url : "", id: cur ? cur.id : "",
     index: store.at, count: store.items.length,
-    volume: store.volume, muted, repeat: store.repeat, expanding,
+    volume: store.volume, muted, repeat: store.repeat, expanding, keys: KEYS ? store.keys : null,
     undo: store.undoState ? store.undoState.what : "",
     live, remote: address, screens: player.screens, size: shown.size, drops: shown.drops,
   };
@@ -550,7 +553,7 @@ server.listen(PORT, DRY ? "127.0.0.1" : "0.0.0.0", async () => {
   // entry is simply opened again where it was.
   if (await player.connect(0)) {
     const cur = store.get(store.current);
-    player.screens = 1; player.mirror();
+    player.screens = 1; player.mirror(); player.lights();
     if (cur && !store.done) play(cur, store.pos); else player.quit();
   }
   warm();

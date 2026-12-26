@@ -20,3 +20,7 @@ host/config.json
 
 # mpv, yt-dlp and Node.js when they are kept with the app
 bin/
+
+# built from keys/ with: cargo build --release, then copied next to mirror.exe
+host/keys.exe
+keys/target/
