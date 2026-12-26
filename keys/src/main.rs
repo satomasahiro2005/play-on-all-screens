@@ -6,6 +6,7 @@
 // is in front of it, lets the GPU shrink the picture, and sends 84 colours.
 // Leaves when the window does or stdin closes, and puts the lights back.
 // Needs the patched firmware: github.com/satomasahiro2005/keychron-j9-video
+mod tone;
 use hidapi::{HidApi, HidDevice};
 use std::io::Read;
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
@@ -25,7 +26,6 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow};
 type R<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const N: usize = 84;
 const CROP: f32 = 0.8;
-const SAT: f32 = 1.2;
 
 struct Keys { d: HidDevice, last: Option<Vec<u8>>, mode: u8, kind: u8, ind: [u8; 2], colors: Vec<u8>, lost: u32 }
 
@@ -145,7 +145,7 @@ fn centres() -> Vec<(f32, f32)> {
 }
 
 struct Small { full: ID3D11Texture2D, view: ID3D11ShaderResourceView, out: ID3D11Texture2D, level: u32, sw: u32, sh: u32, w: u32, h: u32 }
-struct Eye { dev: ID3D11Device, ctx: ID3D11DeviceContext, small: Option<Small> }
+struct Eye { dev: ID3D11Device, ctx: ID3D11DeviceContext, small: Option<Small>, tone: tone::Tone }
 
 impl Eye {
     unsafe fn make(&self, w: u32, h: u32) -> R<Small> {
@@ -198,15 +198,11 @@ impl Eye {
             let mut c = [0f32; 3];
             for y in y0..y1 { for x in x0..x1 { let p = px(x, y); for k in 0..3 { c[k] += lin(p[2 - k]); } } }
             let n = ((x1 - x0) * (y1 - y0)) as f32;
-            let c = c.map(|v| v / n);
-            let (top, low) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
-            let sat = if top > 0. { 1. - low / top } else { 0. };
-            let f = if sat > 0.02 { (sat * SAT).min(1.) / sat } else { 0. };
-            let o = |k: usize| (255. * (top - (top - c[k]) * f)).round().clamp(0., 255.) as u8;
-            out.extend([o(1), o(0), o(2)]); // the keyboard takes green first
+            out.extend(c.map(|v| v / n));
         }
         self.ctx.Unmap(&s.out, 0);
-        Ok(out)
+        let byte = |v: f32| (255. * v).round() as u8;
+        Ok(self.tone.fit(&out).chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect()) // the keyboard takes green first
     }
 }
 
@@ -244,7 +240,7 @@ unsafe fn run() -> R<()> {
     });
 
     let mut keys = if test { None } else { Some(Keys::open()?) };
-    let mut eye = Eye { dev, ctx, small: None };
+    let mut eye = Eye { dev, ctx, small: None, tone: Default::default() };
     let at = centres();
     let mut watch = || -> R<()> {
         session.StartCapture()?;
