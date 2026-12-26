@@ -26,6 +26,9 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow};
 type R<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const N: usize = 84;
 const CROP: f32 = 0.8;
+// Where the keys look goes round in a small circle, so that even a still picture
+// shimmers. In pixels of a picture 1080 high, and seconds for one turn.
+const SWAY: (f32, f32) = (3., 1.6);
 
 struct Keys { d: HidDevice, last: Option<Vec<u8>>, mode: u8, kind: u8, ind: [u8; 2], colors: Vec<u8>, lost: u32 }
 
@@ -150,7 +153,7 @@ struct Eye { dev: ID3D11Device, ctx: ID3D11DeviceContext, small: Option<Small>, 
 impl Eye {
     unsafe fn make(&self, w: u32, h: u32) -> R<Small> {
         let mut level = 0;
-        while (w >> (level + 1)) as f32 * CROP >= 60. && (h >> (level + 1)) as f32 * CROP >= 24. { level += 1; }
+        while (w >> (level + 1)) as f32 * CROP >= 240. && (h >> (level + 1)) as f32 * CROP >= 96. { level += 1; }
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w, Height: h, MipLevels: level + 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_TYPELESS,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT,
@@ -174,35 +177,74 @@ impl Eye {
 
     // The mip chain is the shrinking: each level is the one above averaged, in
     // linear light because the view is sRGB.
-    unsafe fn look(&mut self, src: &ID3D11Texture2D, w: u32, h: u32, keys: &[(f32, f32)]) -> R<Vec<u8>> {
+    unsafe fn take(&mut self, src: &ID3D11Texture2D, w: u32, h: u32) -> R<()> {
         if self.small.as_ref().map(|s| (s.w, s.h)) != Some((w, h)) { self.small = Some(self.make(w, h)?); }
         let s = self.small.as_ref().unwrap();
         let area = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
         self.ctx.CopySubresourceRegion(&s.full, 0, 0, 0, 0, src, 0, Some(&area));
         if s.level > 0 { self.ctx.GenerateMips(&s.view); }
         self.ctx.CopySubresourceRegion(&s.out, 0, 0, 0, 0, &s.full, s.level, None);
+        Ok(())
+    }
+
+    // The colours of the last picture taken, None before the first.
+    unsafe fn look(&mut self, keys: &[(f32, f32)], sway: (f32, f32)) -> R<Option<Vec<u8>>> {
+        let Some(s) = &self.small else { return Ok(None) };
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
         self.ctx.Map(&s.out, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-        let px = |x: u32, y: u32| std::slice::from_raw_parts((m.pData as *const u8).add((y * m.RowPitch + x * 4) as usize), 3);
-        let lin = |b: u8| (b as f32 / 255.).powf(2.2);
-        let (fw, fh) = (s.sw as f32, s.sh as f32);
-        // Half the key each way: the middle of it, not all of it.
-        let (hx, hy) = (fw * CROP / 16. / 4., fh * CROP / 6. / 4.);
-        let mut out = Vec::with_capacity(N * 3);
-        for (kx, ky) in keys {
-            let (cx, cy) = (fw * (0.5 + (kx - 0.5) * CROP), fh * (0.5 + (ky - 0.5) * CROP));
-            let x0 = ((cx - hx).round().max(0.) as u32).min(s.sw - 1);
-            let y0 = ((cy - hy).round().max(0.) as u32).min(s.sh - 1);
-            let x1 = ((cx + hx).round() as u32).min(s.sw).max(x0 + 1);
-            let y1 = ((cy + hy).round() as u32).min(s.sh).max(y0 + 1);
-            let mut c = [0f32; 3];
-            for y in y0..y1 { for x in x0..x1 { let p = px(x, y); for k in 0..3 { c[k] += lin(p[2 - k]); } } }
-            let n = ((x1 - x0) * (y1 - y0)) as f32;
-            out.extend(c.map(|v| v / n));
-        }
+        let data = std::slice::from_raw_parts(m.pData as *const u8, (m.RowPitch * (s.sh - 1) + s.sw * 4) as usize);
+        let out = average(data, m.RowPitch as usize, s.sw as usize, s.sh as usize, keys, sway);
         self.ctx.Unmap(&s.out, 0);
         let byte = |v: f32| (255. * v).round() as u8;
-        Ok(self.tone.fit(&out).chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect()) // the keyboard takes green first
+        Ok(Some(self.tone.fit(&out).chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect())) // the keyboard takes green first
+    }
+}
+
+// What each key sees of a BGRA picture, in linear light. Half the key each way:
+// the middle of it, not all of it. Pixels on the edge count for the part of them
+// that is inside, so moving by less than one still shows. sway: 1 is the height.
+fn average(data: &[u8], pitch: usize, w: usize, h: usize, keys: &[(f32, f32)], sway: (f32, f32)) -> Vec<f32> {
+    let lin: Vec<f32> = (0..256).map(|b| (b as f32 / 255.).powf(2.2)).collect();
+    let (fw, fh) = (w as f32, h as f32);
+    let (hx, hy) = (fw * CROP / 16. / 4., fh * CROP / 6. / 4.);
+    let span = |c: f32, half: f32, n: usize| {
+        let (a, b) = ((c - half).max(0.), (c + half).min(n as f32));
+        (a as usize..(b.ceil() as usize).min(n)).map(move |i| (i, b.min(i as f32 + 1.) - a.max(i as f32)))
+    };
+    let mut out = Vec::with_capacity(keys.len() * 3);
+    for (kx, ky) in keys {
+        let cx = fw * (0.5 + (kx - 0.5) * CROP) + sway.0 * fh;
+        let cy = fh * (0.5 + (ky - 0.5) * CROP) + sway.1 * fh;
+        let (mut c, mut n) = ([0f32; 3], 0f32);
+        for (y, wy) in span(cy, hy, h) {
+            for (x, wx) in span(cx, hx, w) {
+                let p = &data[y * pitch + x * 4..][..3];
+                for k in 0..3 { c[k] += lin[p[2 - k] as usize] * wx * wy; }
+                n += wx * wy;
+            }
+        }
+        out.extend(c.map(|v| v / n.max(1e-6)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Brighter to the right by the same step, in linear light.
+    #[test]
+    fn sway_moves_what_the_keys_see() {
+        let (w, h, pitch) = (480usize, 270usize, 480 * 4 + 64);
+        let mut d = vec![0u8; pitch * h];
+        for y in 0..h { for x in 0..w { for k in 0..3 { d[y * pitch + x * 4 + k] = (255. * ((x as f32 + 0.5) / w as f32).powf(1. / 2.2)).round() as u8; } } }
+        let see = |px: f32| average(&d, pitch, w, h, &centres(), (px / 1080., 0.));
+        let (still, right, left) = (see(0.), see(3.), see(-3.));
+        for (i, (kx, _)) in centres().iter().enumerate() {
+            assert!((still[i * 3] - (0.5 + (kx - 0.5) * CROP)).abs() < 0.006, "key {i} {}", still[i * 3]);
+        }
+        // 3 of 1920 each way, over all the keys: rounding evens out.
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        assert!((mean(&right) - mean(&left) - 6. / 1920.).abs() < 0.0006, "{}", mean(&right) - mean(&left));
     }
 }
 
@@ -245,9 +287,9 @@ unsafe fn run() -> R<()> {
     let mut watch = || -> R<()> {
         session.StartCapture()?;
         let (mut n, mut changed, mut t, mut prev) = (0, 0, Instant::now(), vec![]);
-        let mut held = Instant::now();
+        let (mut held, start) = (Instant::now(), Instant::now());
         while !quit.load(Ordering::Relaxed) && IsWindow(win).as_bool() {
-            let _ = rx.recv_timeout(Duration::from_millis(250));
+            let _ = rx.recv_timeout(Duration::from_millis(16)); // on with the sway if there is nothing new
             if let Some(k) = &mut keys {
                 if held.elapsed() > Duration::from_millis(700) {
                     held = Instant::now();
@@ -257,18 +299,20 @@ unsafe fn run() -> R<()> {
             }
             let mut frame = None;
             while let Ok(f) = pool.TryGetNextFrame() { frame = Some(f); } // only the newest
-            let Some(f) = frame else { continue };
-            n += 1;
-            let c = f.ContentSize()?;
-            if c.Width > 0 && c.Height > 0 && (c.Width != size.Width || c.Height != size.Height) {
-                size = c;
-                drop(f);
-                pool.Recreate(&rt, form, 2, size)?;
-                continue;
+            if let Some(f) = frame {
+                n += 1;
+                let c = f.ContentSize()?;
+                if c.Width > 0 && c.Height > 0 && (c.Width != size.Width || c.Height != size.Height) {
+                    size = c;
+                    drop(f);
+                    pool.Recreate(&rt, form, 2, size)?;
+                    continue;
+                }
+                let tex: ID3D11Texture2D = f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+                eye.take(&tex, size.Width as u32, size.Height as u32)?;
             }
-            let tex: ID3D11Texture2D = f.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
-            let v = eye.look(&tex, size.Width as u32, size.Height as u32, &at)?;
-            drop(f);
+            let (r, a) = (SWAY.0 / 1080., start.elapsed().as_secs_f32() / SWAY.1 * std::f32::consts::TAU);
+            let Some(v) = eye.look(&at, (r * a.cos(), r * a.sin()))? else { continue };
             if v != prev { changed += 1; prev = v; }
             if let Some(k) = &mut keys { k.show(&prev)?; }
             if test && t.elapsed() > Duration::from_secs(2) {
