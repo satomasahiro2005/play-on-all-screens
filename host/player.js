@@ -124,7 +124,7 @@ class Player extends EventEmitter {
       "--vo=gpu-next", "--gpu-api=d3d11", "--hwdec=auto-safe", ...(s.gpu ? ["--d3d11-adapter=" + s.gpu] : []),
       "--interpolation=no", "--cache=yes", "--demuxer-max-bytes=128MiB",
       // mpv's own buttons for the previous and the next video. See around().
-      "--script-opts=osc-title=${media-title}," + ["playlist_prev", "playlist_next", "chapter_prev", "chapter_next"].map((b) =>
+      "--script-opts=osc-deadzonesize=0,osc-title=${media-title}," + ["playlist_prev", "playlist_next", "chapter_prev", "chapter_next"].map((b) =>
         `osc-${b}_mbtn_left_command=script-message mpvb ${b.slice(-4)},osc-${b}_mbtn_mid_command=ignore,osc-${b}_mbtn_right_command=ignore`).join(","),
       "--volume-max=130", "--volume=" + volume, "--mute=" + (mute ? "yes" : "no"),
       ...(this.dry ? ["--screen=" + s.index, "--geometry=320x180+40+40", "--ao=null", "--focus-on=never", "--ontop"]
@@ -143,7 +143,7 @@ class Player extends EventEmitter {
   mirror() {
     const exe = path.join(__dirname, "mirror.exe");
     if (!fs.existsSync(exe)) { this.log("NO-MIRROR", exe); this.screens = 1; return; }
-    const m = spawn(exe, [this.title, ...(this.dry ? ["small"] : [])], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    const m = spawn(exe, [this.title, this.pipe, ...(this.dry ? ["small"] : [])], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
     m.on("error", (e) => this.log("MIRROR-FAIL", String(e)));
     m.stdout.once("data", (d) => { this.screens = 1 + (parseInt(d, 10) || 0); this.log("MIRROR", this.screens + " screens"); this.emit("change"); m.stdout.destroy(); });
     m.unref();

@@ -352,7 +352,14 @@ const COMMANDS = {
     player.lights(store.keys);
     player.send("show-text", "Keyboard lights " + (store.keys ? "on" : "off"));
   },
-  repeat(b) { if (["off", "all", "one"].includes(b.value)) { store.repeat = b.value; store.save(); } },
+  // The remote says which; the key in the player goes to the next one.
+  repeat(b) {
+    const to = b.value || { off: "all", all: "one", one: "off" }[store.repeat];
+    if (!["off", "all", "one"].includes(to)) return;
+    store.repeat = to;
+    store.save();
+    player.send("show-text", { off: "Repeat off", all: "Repeating all", one: "Repeating one" }[to]);
+  },
   shuffle: () => ({ ok: true, count: store.shuffle() }),
   play(b, here) { const x = store.get(b.key); if (!x) return { ok: false, error: "No longer in the queue" }; pick(x, here); },
   next_up(b) { const x = store.get(b.key); if (x) store.at >= 0 && store.index(x.key) <= store.at ? put([{ url: x.url, id: x.id, title: x.title, gain: x.gain }], "next") : store.move(x.key, (store.items[store.at + 1] || {}).key); },
@@ -376,7 +383,7 @@ async function command(b, here) {
   warm();
   return r && r.ok !== undefined ? r : { ok: true };
 }
-player.on("key", (name) => { if (["next", "prev", "stop", "keys"].includes(name)) command({ name }).catch((e) => log("KEY-FAIL", name, String(e))); });
+player.on("key", (name) => { if (["next", "prev", "stop", "keys", "repeat"].includes(name)) command({ name }).catch((e) => log("KEY-FAIL", name, String(e))); });
 
 // ------------------------------------------------------ what a page sees ---
 
