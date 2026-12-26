@@ -194,6 +194,24 @@ async function stop() {
   push();
 }
 
+// The one after this, and no more: YouTube turns away who asks too often. Only
+// once a video has been on for a while, so skipping through the list or moving
+// it about does not ask for each, and not at all after having been turned away.
+const SETTLE = 10000;
+let soon = { url: "", timer: null };
+function ahead() {
+  const n = phase === "playing" ? store.after(false) : null;
+  const url = n && n.key !== store.current && !n.error ? n.url : "";
+  if (url === soon.url) return;
+  clearTimeout(soon.timer);
+  soon = { url, timer: url ? setTimeout(async () => {
+    if (media.sessionFirst()) return;
+    try {
+      const m = await media.warm(url);
+      if (m.title && m.title !== n.title) { n.title = m.title; store.changed(); push(); }
+    } catch (e) { log("AHEAD-FAIL", url, String(e.message || e)); }
+  }, SETTLE) : null };
+}
 setInterval(() => media.sweep(store.items.slice(Math.max(0, store.at), store.at + 3).map((x) => x.url)).catch(() => {}), 10 * 60 * 1000);
 
 // -------------------------------------------------------------- adding ---
@@ -388,6 +406,7 @@ function state() {
 // Sent the moment something changes, to every page that is open.
 let queued = false;
 function push() {
+  ahead();
   if (phase === "playing") player.around(!!store.before(), !!store.after(true));
   if (queued) return;
   queued = true;
@@ -516,8 +535,7 @@ const server = http.createServer(async (req, res) => {
       const r = await add(b, trusted, local);
       return json(res, r.ok ? 200 : 400, r);
     }
-    // The session, when the extension has been given one to pass on. Nothing is
-    // looked up before it is played: YouTube turns away who asks too often.
+    // The session, when the extension has been given one to pass on.
     if (req.method === "POST" && u.pathname === "/api/warm" && local && (!req.headers.origin || fromExtension(req))) {
       const b = await body(req);
       saveCookies(b.cookies);

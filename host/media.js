@@ -16,6 +16,7 @@ const path = require("path");
 const BLOCK = 2 * 1024 * 1024;
 const RUN = 4;                              // blocks per request to the network
 const AHEAD = 192 * 1024 * 1024;            // how far past the reader to fill
+const HEAD = 3;                             // blocks kept ready for what is next
 const CACHE_LIMIT = 6 * 1024 * 1024 * 1024;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -376,6 +377,33 @@ class Media {
   }
 
   // Enough of the front to start on the spot.
+  // The link and the first seconds, so that moving on does not wait.
+  async warm(url) {
+    const m = await this.open(url);
+    for (const p of m.parts) if (!p.goal) p.fill(HEAD * BLOCK);
+    return m;
+  }
+
+  // The one on screen fills ahead of itself; everything else stops.
+  play(m) {
+    for (const r of this.remotes.values()) if (!m.parts.includes(r)) r.goal = 0;
+    for (const p of m.parts) { p.reader = 0; p.fill(AHEAD); }
+  }
+
+  serve(req, res, id) {
+    const r = this.remotes.get(id);
+    if (!r) { res.writeHead(404).end(); return; }
+    return r.serve(req, res);
+  }
+
+  async playlist(url) {
+    const rows = await this.ask(url, ["--flat-playlist", "--playlist-end", "500", "--print", "%(id)s\t%(title)s"]);
+    return rows.map((l) => {
+      const i = l.indexOf("\t");
+      return { id: i < 0 ? l : l.slice(0, i), title: i < 0 ? "" : l.slice(i + 1) };
+    }).filter((x) => /^[\w-]{11}$/.test(x.id) && !/^\[(Private|Deleted) video\]$/.test(x.title));
+  }
+
   // Oldest first once the store is over its size, never what is in use.
   async sweep(keep) {
     const busy = new Set();
