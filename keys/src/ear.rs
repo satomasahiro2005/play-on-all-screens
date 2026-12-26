@@ -66,7 +66,6 @@ pub struct Heard {
     pub beat: bool,
     pub snap: bool,  // something short and bright: a snare, a hat, a clap
     pub low: f32,    // how much bass, 0 to 1 of what this song has
-    pub loud: f32,   // the same for all of it
     pub period: f32, // seconds from beat to beat
     pub silent: bool,
 }
@@ -75,7 +74,7 @@ pub struct Ear {
     beats: *mut Beats, due: VecDeque<(f64, f32)>, fed: f64,
     dt: f32, buf: Vec<f32>, prev: Vec<f32>, now: f32,
     lows: VecDeque<f32>, highs: VecDeque<f32>,
-    top_low: f32, top_all: f32, quiet: f32,
+    top_low: f32, quiet: f32,
     last_beat: f32, last_sure: f32, last_snap: f32, period: f32, held: f32,
 }
 
@@ -111,7 +110,7 @@ fn mean(q: &VecDeque<f32>) -> f32 { q.iter().sum::<f32>() / q.len().max(1) as f3
 impl Ear {
     pub fn new() -> Self {
         Ear { beats: unsafe { beats_new(HZ as f64) }, due: VecDeque::new(), fed: 0., dt: HOP as f32 / HZ, buf: vec![0.; WIN - HOP], prev: vec![0.; WIN / 2], now: 0., lows: VecDeque::new(), highs: VecDeque::new(),
-            top_low: 1e-3, top_all: 1e-3, quiet: 9., last_beat: -9., last_sure: -9., last_snap: -9., period: 0.5, held: 0. }
+            top_low: 1e-3, quiet: 9., last_beat: -9., last_sure: -9., last_snap: -9., period: 0.5, held: 0. }
     }
     // One answer for every HOP samples that have come in.
     pub fn hear(&mut self, s: &[f32]) -> Vec<Heard> {
@@ -150,7 +149,6 @@ impl Ear {
         // Loudness is against the loudest of the last while, so the volume does not matter.
         let fade = (-self.dt / 8.).exp();
         self.top_low = (self.top_low * fade).max(low).max(1e-3);
-        self.top_all = (self.top_all * fade).max(rms).max(1e-3);
 
         let n = (1.5 / self.dt) as usize;
         let kick = up_low > 1.7 * mean(&self.lows) + 0.5 && up_low > *self.lows.back().unwrap_or(&0.);
@@ -172,7 +170,7 @@ impl Ear {
         beat &= !silent;
         if beat { self.last_beat = self.now; }
         self.held = (low / self.top_low).max(self.held * (-self.dt / 0.12).exp());
-        Heard { beat, snap: snap && !silent, low: self.held, loud: rms / self.top_all, period: self.period, silent }
+        Heard { beat, snap: snap && !silent, low: self.held, period: self.period, silent }
     }
 }
 
@@ -242,7 +240,7 @@ pub mod tests {
         }
         let v: Vec<f32> = std::fs::read(&p).unwrap().chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
         let (mut ear, mut out) = (Ear::new(), String::new());
-        for h in ear.hear(&v) { out += &format!("{} {} {:.3} {:.3} {:.3}\n", h.beat as u8, h.snap as u8, h.low, h.loud, h.period); }
+        for h in ear.hear(&v) { out += &format!("{} {} {:.3} {:.3}\n", h.beat as u8, h.snap as u8, h.low, h.period); }
         std::fs::write(p + ".txt", out).unwrap();
     }
 }

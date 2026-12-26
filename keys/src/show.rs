@@ -1,7 +1,7 @@
 // A light show for the strip, in time with the music. Every light keeps to the
 // colour of its own place on the edge of the picture; only how bright it is moves.
 // Bright stretches run round and round, half a turn to a beat, and single lights
-// flare on the snares.
+// flare on the snares. Only when the whole picture is very dark are they white.
 use crate::ear::Heard;
 use crate::front::{SIDE, TOP};
 
@@ -13,16 +13,18 @@ const RING: f32 = (N + TOP) as f32;
 const ARMS: [f32; 3] = [2., 1., 4.];
 // What the lights may draw on average, in mA, at 20 for one colour full on.
 const DRAW: f32 = 430.;
+// Added to what runs and flares in the dark, at its brightest.
+const WHITE: [f32; 3] = [0.30, 0.27, 0.22];
 
 pub struct Show {
     look: usize, beats: usize,
-    since: f32, period: f32, from: f32, side: f32, pulse: f32, wild: f32, on: f32, room: f32,
+    since: f32, period: f32, from: f32, side: f32, pulse: f32, wild: f32, on: f32, room: f32, gloom: f32,
     flares: Vec<(usize, f32)>, seed: u32,
 }
 
 impl Show {
     pub fn new() -> Self {
-        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, flares: vec![], seed: 7 }
+        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], seed: 7 }
     }
     fn dice(&mut self, n: usize) -> usize {
         self.seed ^= self.seed << 13;
@@ -46,6 +48,9 @@ impl Show {
         // A bright picture gets less, slowly, so that the beat still shows on it.
         let full = film.iter().sum::<f32>() * 20. * 0.38;
         self.room += ((DRAW / full.max(1.)).min(1.) - self.room) * (1. - (-dt / 0.25).exp());
+        let lit = film.chunks(3).map(|c| c[0].max(c[1]).max(c[2])).sum::<f32>() / N as f32;
+        let dark = 1. - ((lit - 0.02) / 0.06).clamp(0., 1.);
+        self.gloom += (dark - self.gloom) * (1. - (-dt / 0.3).exp());
         for s in &mut self.flares { s.1 -= dt; }
         self.flares.retain(|s| s.1 > 0.);
         if h.beat {
@@ -61,22 +66,24 @@ impl Show {
             for _ in 0..3 + self.dice(3) { let at = self.dice(N); self.flares.push((at, 0.08)); }
         }
     }
-    // How bright each light is, 0 to 1.
-    fn light(&self) -> Vec<f32> {
+    // How bright each light is, 0 to 1, and how much of that runs or flares.
+    fn light(&self) -> Vec<(f32, f32)> {
         let (arms, turn) = (ARMS[self.look], self.turn());
-        let mut out: Vec<f32> = (0..N).map(|i| {
+        let mut out: Vec<(f32, f32)> = (0..N).map(|i| {
             // How far behind a head this light is, 0 to 1 of the way to the next.
             let u = ((turn - i as f32 / RING) * self.side * arms).rem_euclid(1.);
             let run = (u / 0.06).min(1.) * (1. - u).powi(if arms == 1. { 2 } else { 3 }) * (0.65 + 0.35 * self.pulse);
             let calm = 0.35;
-            calm + (run.max(0.10 + 0.10 * self.pulse) - calm) * self.wild
+            (calm + (run.max(0.10 + 0.10 * self.pulse) - calm) * self.wild, run * self.wild)
         }).collect();
-        for (at, left) in &self.flares { out[*at] = out[*at].max((left / 0.08).min(1.)); }
+        for (at, left) in &self.flares { let v = (left / 0.08).min(1.); out[*at] = (out[*at].0.max(v), out[*at].1.max(v)); }
         out
     }
     // film: the edges of the picture. r, g, b of every light, linear, 0 to 1.
     pub fn draw(&self, film: &[f32]) -> Vec<f32> {
-        self.light().iter().enumerate().flat_map(|(i, v)| (0..3).map(move |k| film.get(i * 3 + k).unwrap_or(&0.) * v * self.room * self.on)).collect()
+        self.light().iter().enumerate().flat_map(|(i, (v, run))| (0..3).map(move |k| {
+            (film.get(i * 3 + k).unwrap_or(&0.) * v * self.room + WHITE[k] * run * self.gloom) * self.on
+        })).collect()
     }
 }
 
@@ -103,10 +110,19 @@ mod tests {
         }
     }
     #[test]
+    fn white_only_in_the_dark() {
+        let v = song(128., 10., true);
+        let most = |film: Vec<f32>| run(&v, &film)[400..].iter().flatten().cloned().fold(0., f32::max);
+        assert!(most(vec![0.; N * 3]) > 0.2);
+        // Dim but not black, in one colour: nothing of the others comes in.
+        let blue: Vec<f32> = [0., 0., 0.12].repeat(N);
+        assert!(run(&v, &blue)[400..].iter().all(|f| f.chunks(3).all(|c| c[0] < 1e-3 && c[1] < 1e-3)));
+    }
+    #[test]
     fn dark_when_silent_and_within_the_current() {
         let mut v = song(128., 24., true);
         v.extend(vec![0.; HZ as usize * 2]);
-        for (name, film) in [("scene", scene()), ("white", vec![0.9; N * 3]), ("dim", vec![0.05; N * 3])] {
+        for (name, film) in [("scene", scene()), ("white", vec![0.9; N * 3]), ("black", vec![0.; N * 3])] {
             let f = run(&v, &film);
             assert!(f.last().unwrap().iter().all(|x| *x == 0.));
             assert!(f.iter().flatten().all(|x| (0. ..=1.).contains(x)));
@@ -119,7 +135,7 @@ mod tests {
     #[test]
     fn half_a_turn_to_a_beat() {
         let mut s = Show::new();
-        let h = Heard { beat: true, loud: 1., low: 0.5, period: 0.5, ..Default::default() };
+        let h = Heard { beat: true, low: 0.5, period: 0.5, ..Default::default() };
         s.hear(&h, 0.01, &scene());
         let a = s.turn();
         for _ in 0..50 { s.hear(&Heard { beat: false, ..h }, 0.01, &scene()); }
