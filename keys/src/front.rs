@@ -1,0 +1,77 @@
+// A strip of WS2812 lights around the front of the computer, behind a small
+// board that takes colours over USB serial. It goes dark by itself when nothing
+// has come for a while, and holds the current down.
+use crate::{Spot, R};
+use serialport::{SerialPort, SerialPortType};
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+// Up the right side, along the top to the left, down the left side.
+const SIDE: usize = 22;
+const TOP: usize = 10;
+const GAIN: f32 = 0.35;
+
+pub struct Front { port: Box<dyn SerialPort>, last: Vec<u8>, sent: Instant }
+
+impl Front {
+    pub fn open() -> Option<Self> {
+        for p in serialport::available_ports().ok()? {
+            let SerialPortType::UsbPort(u) = &p.port_type else { continue };
+            if (u.vid, u.pid) != (0x2e8a, 0x000a) { continue; }
+            let Ok(mut port) = serialport::new(&p.port_name, 115_200).timeout(Duration::from_millis(300)).open() else { continue };
+            // The board listens only while this line is up.
+            if port.write_data_terminal_ready(true).is_err() { continue; }
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = port.clear(serialport::ClearBuffer::Input);
+            if port.write_all(b"GQ").is_err() { continue; }
+            let mut name = [0u8; 14];
+            if port.read_exact(&mut name).is_ok() && &name == b"galleria-front" {
+                return Some(Front { port, last: vec![], sent: Instant::now() });
+            }
+        }
+        None
+    }
+    // r, g, b of every light, linear, 0 to 1.
+    pub fn show(&mut self, lin: &[f32]) -> R<()> {
+        let v: Vec<u8> = lin.iter().map(|v| (255. * GAIN * v).round() as u8).collect();
+        if v == self.last && self.sent.elapsed() < Duration::from_millis(500) { return Ok(()); }
+        self.port.write_all(&frame(&v))?;
+        self.last = v;
+        self.sent = Instant::now();
+        Ok(())
+    }
+    pub fn off(&mut self) -> R<()> { Ok(self.port.write_all(&frame(&[0; (SIDE * 2 + TOP) * 3]))?) }
+}
+
+fn frame(v: &[u8]) -> Vec<u8> {
+    let n = (v.len() / 3) as u8;
+    let sum = v.iter().fold(n, |a, b| a.wrapping_add(*b));
+    [&b"GL"[..], &[n], v, &[sum]].concat()
+}
+
+pub fn spots() -> Vec<Spot> {
+    let (s, t) = (SIDE as f32, TOP as f32);
+    let up = (0..SIDE).map(|i| (i as f32 + 0.5) / s);
+    let right = up.clone().map(|y| Spot { x: 0.9, y: 1. - y, w: 0.1, h: 0.5 / s });
+    let top = (0..TOP).map(|i| Spot { x: 1. - (i as f32 + 0.5) / t, y: 0.12, w: 0.5 / t, h: 0.12 });
+    let left = up.map(|y| Spot { x: 0.1, y, w: 0.1, h: 0.5 / s });
+    right.chain(top).chain(left).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn goes_round_the_edge() {
+        let s = spots();
+        assert_eq!(s.len(), 54);
+        assert!(s[0].x > 0.8 && s[0].y > 0.95 && s[21].y < 0.05); // right, from the bottom
+        assert!(s[22].x > 0.9 && s[31].x < 0.1 && s[25].y < 0.2); // top, from the right
+        assert!(s[32].x < 0.2 && s[32].y < 0.05 && s[53].y > 0.95); // left, from the top
+        assert!(s.iter().all(|s| s.x - s.w > -1e-5 && s.x + s.w < 1.00001 && s.y - s.h > -1e-5 && s.y + s.h < 1.00001));
+    }
+    #[test]
+    fn frame_adds_up() {
+        assert_eq!(frame(&[1, 2, 3, 250, 250, 250]), [b'G', b'L', 2, 1, 2, 3, 250, 250, 250, 246]);
+    }
+}

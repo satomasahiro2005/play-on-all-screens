@@ -2,7 +2,6 @@
 // in each frame is measured and spread over all of theirs, so a pale video keeps
 // its whites and gets its shapes back, and faint colours are made stronger.
 use std::time::Instant;
-const N: usize = 84;
 
 #[derive(Default)]
 pub struct Tone { range: Option<([f32; 3], Instant)> }
@@ -24,11 +23,11 @@ fn rgb(l: f32, a: f32, b: f32) -> [f32; 3] {
 fn inside(c: &[f32; 3]) -> bool { c.iter().all(|v| (-0.0005..=1.0005).contains(v)) }
 
 impl Tone {
-    // lin and what comes back: 84 keys of r, g, b in linear light, 0 to 1.
+    // lin and what comes back: r, g, b of every light, linear, 0 to 1.
     pub fn fit(&mut self, lin: &[f32]) -> Vec<f32> {
         let p: Vec<[f32; 3]> = lin.chunks(3).map(lab).collect();
         let sorted = |f: &dyn Fn(&[f32; 3]) -> f32| { let mut v: Vec<f32> = p.iter().map(f).collect(); v.sort_by(f32::total_cmp); v };
-        let at = |v: &[f32], q: f32| v[((N - 1) as f32 * q).round() as usize];
+        let at = |v: &[f32], q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
         let (ls, cs) = (sorted(&|v| v[0]), sorted(&|v| v[1].hypot(v[2])));
         let cur = [at(&ls, 0.06), at(&ls, 0.94), at(&cs, 0.85)];
         let now = Instant::now();
@@ -50,11 +49,17 @@ impl Tone {
         // In a pale picture the darkest parts keep some light, and so their colour.
         let floor = 0.24 * ((lo - 0.15) / 0.45).clamp(0., 1.);
         let knee = floor + 0.22;
-        let mut out = Vec::with_capacity(N * 3);
+        let mut out = Vec::with_capacity(lin.len());
         for [l0, a0, b0] in p {
             let mut l = top - (hi - l0) * gain;
             if floor > 0. && l < knee { l = floor + 0.22 * ((l - knee) / 0.22).exp(); }
-            let l = l.clamp(0., 1.);
+            let mut l = l.clamp(0., 1.);
+            // Do not lighten a strong colour until it turns white.
+            if l > l0 && !inside(&rgb(l, a0, b0)) {
+                let (mut x, mut y) = (l0, l);
+                for _ in 0..8 { let m = (x + y) / 2.; if inside(&rgb(m, a0, b0)) { x = m } else { y = m } }
+                l = x;
+            }
             let (a, b) = (a0 * color, b0 * color);
             let mut c = rgb(l, a, b);
             if !inside(&c) {
@@ -76,9 +81,18 @@ mod tests {
         let f = |i: usize, k: usize| (i * k % 84) as f32 / 83.;
         let lin: Vec<f32> = (0..84).flat_map(|i| [0.62 + 0.38 * f(i, 37), 0.55 + 0.4 * f(i, 11), 0.7 + 0.3 * f(i, 5)]).collect();
         let got = super::Tone::default().fit(&lin);
-        for (i, want) in [(0, [40.1, 19.4, 67.1]), (1, [120.0, 38.5, 89.0]), (2, [246.3, 62.9, 111.4]), (3, [112.8, 94.0, 118.5]), (40, [175.2, 58.9, 154.4]), (41, [59.9, 84.1, 161.2]), (83, [250.6, 252.8, 255.0])] {
+        for (i, want) in [(0, [40.1, 19.4, 67.1]), (1, [120.0, 38.5, 89.0]), (2, [246.3, 62.9, 111.4]), (3, [112.8, 94.0, 118.5]), (40, [175.2, 58.9, 154.4]), (41, [59.9, 84.1, 161.2]), (83, [216.4, 233.5, 255.0])] {
             for k in 0..3 { assert!((255. * got[i * 3 + k] - want[k]).abs() < 1.5, "key {i}: {:?} {:?}", &got[i * 3..i * 3 + 3], want); }
         }
         assert!(super::Tone::default().fit(&[0.; 252]).iter().all(|v| *v < 0.001));
+    }
+    #[test]
+    fn strong_colours_stay() {
+        let c = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0.58, 0.], [0.58, 0., 1.]];
+        let lin: Vec<f32> = (0..50).flat_map(|i| c[i / 10]).collect();
+        let v = super::Tone::default().fit(&lin);
+        let v: Vec<_> = (0..5).map(|i| [0, 1, 2].map(|k| (255. * v[i * 30 + k]).round())).collect();
+        assert!(v[1][1] > 240. && v[1][0] < 20. && v[1][2] < 20., "green {:?}", v[1]);
+        assert!(v[3][0] > 240. && v[3][2] < 20., "yellow {:?}", v[3]);
     }
 }

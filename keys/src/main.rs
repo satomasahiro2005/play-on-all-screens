@@ -1,11 +1,13 @@
-// Puts one window's live picture on the keys of a Keychron J9.
+// Puts one window's live picture on the keys of a Keychron J9, and its edges on
+// a strip of lights around the front of the computer (front.rs). Either will do.
 //
-//   keys.exe <title of the window> [test]
+//   keys.exe <title of the window> [test | front]
 //
 // Reads the window the way a screen recorder does, so it does not matter what
 // is in front of it, lets the GPU shrink the picture, and sends 84 colours.
 // Leaves when the window does or stdin closes, and puts the lights back.
 // Needs the patched firmware: github.com/satomasahiro2005/keychron-j9-video
+mod front;
 mod tone;
 use hidapi::{HidApi, HidDevice};
 use std::io::Read;
@@ -128,8 +130,12 @@ impl Keys {
     }
 }
 
-// Centre of every key, as a part of the whole keyboard (16 units by 6).
-fn centres() -> Vec<(f32, f32)> {
+// A part of the picture: its centre, and how far it goes each way.
+pub struct Spot { x: f32, y: f32, w: f32, h: f32 }
+
+// Every key, as a part of the whole keyboard (16 units by 6). Half the key each
+// way: the middle of it, not all of it.
+fn centres() -> Vec<Spot> {
     let one = |n: usize| vec![1.0f32; n];
     let rows = [
         one(16),
@@ -142,13 +148,13 @@ fn centres() -> Vec<(f32, f32)> {
     let mut out = vec![];
     for (y, r) in rows.iter().enumerate() {
         let mut x = 0.;
-        for w in r { out.push(((x + w / 2.) / 16., (y as f32 + 0.5) / 6.)); x += w; }
+        for w in r { out.push(Spot { x: (x + w / 2.) / 16., y: (y as f32 + 0.5) / 6., w: 1. / 64., h: 1. / 24. }); x += w; }
     }
     out
 }
 
 struct Small { full: ID3D11Texture2D, view: ID3D11ShaderResourceView, out: ID3D11Texture2D, level: u32, sw: u32, sh: u32, w: u32, h: u32 }
-struct Eye { dev: ID3D11Device, ctx: ID3D11DeviceContext, small: Option<Small>, tone: tone::Tone }
+struct Eye { dev: ID3D11Device, ctx: ID3D11DeviceContext, small: Option<Small> }
 
 impl Eye {
     unsafe fn make(&self, w: u32, h: u32) -> R<Small> {
@@ -188,33 +194,33 @@ impl Eye {
     }
 
     // The colours of the last picture taken, None before the first.
-    unsafe fn look(&mut self, keys: &[(f32, f32)], sway: (f32, f32)) -> R<Option<Vec<u8>>> {
+    // Red, green, blue in linear light, 0 to 1.
+    unsafe fn look(&self, spots: &[Spot], sway: (f32, f32), tone: &mut tone::Tone) -> R<Option<Vec<f32>>> {
         let Some(s) = &self.small else { return Ok(None) };
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
         self.ctx.Map(&s.out, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
         let data = std::slice::from_raw_parts(m.pData as *const u8, (m.RowPitch * (s.sh - 1) + s.sw * 4) as usize);
-        let out = average(data, m.RowPitch as usize, s.sw as usize, s.sh as usize, keys, sway);
+        let out = average(data, m.RowPitch as usize, s.sw as usize, s.sh as usize, spots, sway);
         self.ctx.Unmap(&s.out, 0);
-        let byte = |v: f32| (255. * v).round() as u8;
-        Ok(Some(self.tone.fit(&out).chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect())) // the keyboard takes green first
+        Ok(Some(tone.fit(&out)))
     }
 }
 
-// What each key sees of a BGRA picture, in linear light. Half the key each way:
-// the middle of it, not all of it. Pixels on the edge count for the part of them
-// that is inside, so moving by less than one still shows. sway: 1 is the height.
-fn average(data: &[u8], pitch: usize, w: usize, h: usize, keys: &[(f32, f32)], sway: (f32, f32)) -> Vec<f32> {
+// What each spot sees of a BGRA picture, in linear light. Pixels on the edge
+// count for the part of them that is inside, so moving by less than one still
+// shows. sway: 1 is the height.
+fn average(data: &[u8], pitch: usize, w: usize, h: usize, spots: &[Spot], sway: (f32, f32)) -> Vec<f32> {
     let lin: Vec<f32> = (0..256).map(|b| (b as f32 / 255.).powf(2.2)).collect();
     let (fw, fh) = (w as f32, h as f32);
-    let (hx, hy) = (fw * CROP / 16. / 4., fh * CROP / 6. / 4.);
     let span = |c: f32, half: f32, n: usize| {
         let (a, b) = ((c - half).max(0.), (c + half).min(n as f32));
         (a as usize..(b.ceil() as usize).min(n)).map(move |i| (i, b.min(i as f32 + 1.) - a.max(i as f32)))
     };
-    let mut out = Vec::with_capacity(keys.len() * 3);
-    for (kx, ky) in keys {
-        let cx = fw * (0.5 + (kx - 0.5) * CROP) + sway.0 * fh;
-        let cy = fh * (0.5 + (ky - 0.5) * CROP) + sway.1 * fh;
+    let mut out = Vec::with_capacity(spots.len() * 3);
+    for s in spots {
+        let (hx, hy) = (fw * CROP * s.w, fh * CROP * s.h);
+        let cx = fw * (0.5 + (s.x - 0.5) * CROP) + sway.0 * fh;
+        let cy = fh * (0.5 + (s.y - 0.5) * CROP) + sway.1 * fh;
         let (mut c, mut n) = ([0f32; 3], 0f32);
         for (y, wy) in span(cy, hy, h) {
             for (x, wx) in span(cx, hx, w) {
@@ -239,8 +245,8 @@ mod tests {
         for y in 0..h { for x in 0..w { for k in 0..3 { d[y * pitch + x * 4 + k] = (255. * ((x as f32 + 0.5) / w as f32).powf(1. / 2.2)).round() as u8; } } }
         let see = |px: f32| average(&d, pitch, w, h, &centres(), (px / 1080., 0.));
         let (still, right, left) = (see(0.), see(3.), see(-3.));
-        for (i, (kx, _)) in centres().iter().enumerate() {
-            assert!((still[i * 3] - (0.5 + (kx - 0.5) * CROP)).abs() < 0.006, "key {i} {}", still[i * 3]);
+        for (i, k) in centres().iter().enumerate() {
+            assert!((still[i * 3] - (0.5 + (k.x - 0.5) * CROP)).abs() < 0.006, "key {i} {}", still[i * 3]);
         }
         // 3 of 1920 each way, over all the keys: rounding evens out.
         let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
@@ -250,7 +256,8 @@ mod tests {
 
 unsafe fn run() -> R<()> {
     let title = std::env::args().nth(1).ok_or("which window?")?;
-    let test = std::env::args().nth(2).as_deref() == Some("test"); // says what it would send, touches no keyboard
+    let only = std::env::args().nth(2);
+    let test = only.as_deref() == Some("test"); // says what it would send, touches no lights
     RoInitialize(RO_INIT_MULTITHREADED)?;
     let (t, name) = (Instant::now(), HSTRING::from(&title));
     let win = loop {
@@ -281,9 +288,19 @@ unsafe fn run() -> R<()> {
         let _ = tx2.try_send(());
     });
 
-    let mut keys = if test { None } else { Some(Keys::open()?) };
-    let mut eye = Eye { dev, ctx, small: None, tone: Default::default() };
-    let at = centres();
+    let mut front = if test { None } else { front::Front::open() };
+    let mut keys = None;
+    if !test && only.as_deref() != Some("front") {
+        match Keys::open() {
+            Ok(k) => keys = Some(k),
+            Err(e) if front.is_some() => eprintln!("front only: {e}"),
+            Err(e) => return Err(e),
+        }
+    }
+    if !test && keys.is_none() && front.is_none() { return Err("no lights".into()); }
+    let mut eye = Eye { dev, ctx, small: None };
+    let (at, rim) = (centres(), front::spots());
+    let (mut tone, mut rim_tone) = (tone::Tone::default(), tone::Tone::default());
     let mut watch = || -> R<()> {
         session.StartCapture()?;
         let (mut n, mut changed, mut t, mut prev) = (0, 0, Instant::now(), vec![]);
@@ -312,7 +329,19 @@ unsafe fn run() -> R<()> {
                 eye.take(&tex, size.Width as u32, size.Height as u32)?;
             }
             let (r, a) = (SWAY.0 / 1080., start.elapsed().as_secs_f32() / SWAY.1 * std::f32::consts::TAU);
-            let Some(v) = eye.look(&at, (r * a.cos(), r * a.sin()))? else { continue };
+            let sway = (r * a.cos(), r * a.sin());
+            if let Some(f) = &mut front {
+                let Some(v) = eye.look(&rim, sway, &mut rim_tone)? else { continue };
+                if let Err(e) = f.show(&v) {
+                    eprintln!("front: {e}");
+                    front = None;
+                    if keys.is_none() { return Err(e); }
+                }
+            }
+            if keys.is_none() && !test { continue; }
+            let Some(v) = eye.look(&at, sway, &mut tone)? else { continue };
+            let byte = |v: f32| (255. * v).round() as u8;
+            let v: Vec<u8> = v.chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect(); // the keyboard takes green first
             if v != prev { changed += 1; prev = v; }
             if let Some(k) = &mut keys { k.show(&prev)?; }
             if test && t.elapsed() > Duration::from_secs(2) {
@@ -326,6 +355,7 @@ unsafe fn run() -> R<()> {
     let r = watch();
     let _ = session.Close();
     let _ = pool.Close();
+    if let Some(f) = &mut front { let _ = f.off(); }
     if let Some(k) = &mut keys { k.restore()?; }
     r
 }
