@@ -118,7 +118,6 @@ async function play(item, at) {
   phase = "playing";
   store.changed();
   push();
-  warm();
 }
 
 // Asked for at this PC, the player comes to the front. Asked for from a phone it
@@ -195,28 +194,6 @@ async function stop() {
   push();
 }
 
-// Links and the first seconds of whatever is next, so that moving on does not
-// wait for YouTube.
-let warming = false;
-async function warm() {
-  if (warming) return;
-  warming = true;
-  try {
-    for (;;) {
-      const soon = store.items.slice(Math.max(0, store.at), store.at + 3).filter((x) => x && !x.error && !x.warm);
-      if (!soon.length) break;
-      const it = soon[0];
-      it.warm = true;
-      try {
-        const m = await media.warm(it.url);
-        if (m.title && m.title !== it.title) { it.title = m.title; store.changed(); push(); }
-      } catch (e) { log("WARM-FAIL", it.url, String(e.message || e)); }
-    }
-  } finally { warming = false; }
-}
-// Not part of what is saved, and good for as long as the links are.
-for (const x of store.items) delete x.warm;
-setInterval(() => { for (const x of store.items) delete x.warm; warm(); }, 4 * 3600 * 1000);
 setInterval(() => media.sweep(store.items.slice(Math.max(0, store.at), store.at + 3).map((x) => x.url)).catch(() => {}), 10 * 60 * 1000);
 
 // -------------------------------------------------------------- adding ---
@@ -276,7 +253,6 @@ function put(entries, where, here) {
   if (where === "now") pick(out[0], here);
   push();
   out.forEach(name);
-  warm();
   return out;
 }
 
@@ -303,7 +279,7 @@ async function add(body, trusted, here) {
       if (!rows.length) throw new Error("The playlist is empty");
       head = put(rows, where, here)[0];
       return rows.length;
-    } finally { expanding--; push(); warm(); }
+    } finally { expanding--; push(); }
   })();
   // With a video in hand it is already in the list; the rest turns up behind it.
   if (first) { rest.catch((e) => log("PLAYLIST-FAIL", String(e.message || e))); return { ok: true, key: head.key, count: 1, more: true }; }
@@ -380,7 +356,6 @@ async function command(b, here) {
   if (!f) return { ok: false, error: "unknown" };
   const r = await f(b, here);
   push();
-  warm();
   return r && r.ok !== undefined ? r : { ok: true };
 }
 player.on("key", (name) => { if (["next", "prev", "stop", "keys", "repeat"].includes(name)) command({ name }).catch((e) => log("KEY-FAIL", name, String(e))); });
@@ -541,12 +516,11 @@ const server = http.createServer(async (req, res) => {
       const r = await add(b, trusted, local);
       return json(res, r.ok ? 200 : 400, r);
     }
-    // The extension's popup was opened on this page.
+    // The session, when the extension has been given one to pass on. Nothing is
+    // looked up before it is played: YouTube turns away who asks too often.
     if (req.method === "POST" && u.pathname === "/api/warm" && local && (!req.headers.origin || fromExtension(req))) {
       const b = await body(req);
       saveCookies(b.cookies);
-      const p = parse(b.url, true);
-      if (p && p.url) media.warm(p.url).catch(() => {});
       return json(res, 200, { ok: true });
     }
     if (req.method === "POST" && u.pathname === "/api/cmd") {
@@ -570,5 +544,4 @@ server.listen(PORT, DRY ? "127.0.0.1" : "0.0.0.0", async () => {
     player.screens = 1; player.mirror(); player.lights();
     if (cur && !store.done) play(cur, store.pos); else player.quit();
   }
-  warm();
 });

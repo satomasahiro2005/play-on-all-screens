@@ -45,7 +45,6 @@ async function post(where, body) {
 async function handle(msg) {
   if (msg.action === "wake") {
     await ensureServer();
-    if (msg.url) post("/api/warm", { url: msg.url }).catch(() => {});
     await sleep(30);
     return { ok: true, page: BASE + "/" };
   }
