@@ -21,6 +21,7 @@ class Player extends EventEmitter {
     Object.assign(this, opts);
     this.title = this.dry ? TITLE + " test" : TITLE;
     this.asked = new Map();
+    this.signs = new Map();      // playlist entries that only stand for the ones around
     this.n = 0;
     this.running = false;
     this.loaded = false;
@@ -34,6 +35,7 @@ class Player extends EventEmitter {
       if (e.name === "mute") this.emit("mute", !!e.data);
       this.emit("change");
     });
+    this.on("start-file", (e) => { const k = this.signs.get(e.playlist_entry_id); if (k) this.emit("key", k); });
     this.on("client-message", (e) => { if (e.args && e.args[0] === "mpvb") this.emit("key", e.args[1]); });
   }
 
@@ -117,10 +119,13 @@ class Player extends EventEmitter {
       // interpolation, and none of that belongs here.
       "--no-config", "--input-conf=" + path.join(__dirname, "mpv-input.conf"),
       "--input-ipc-server=\\\\.\\pipe\\" + this.pipe, "--input-terminal=no",
-      "--idle=yes", "--force-window=immediate", "--keep-open=yes", "--keep-open-pause=no",
+      "--idle=yes", "--force-window=immediate", "--keep-open=always", "--keep-open-pause=no",
       "--ytdl=no", "--title=" + this.title,
       "--vo=gpu-next", "--gpu-api=d3d11", "--hwdec=auto-safe", ...(s.gpu ? ["--d3d11-adapter=" + s.gpu] : []),
       "--interpolation=no", "--cache=yes", "--demuxer-max-bytes=128MiB",
+      // mpv's own buttons for the previous and the next video. See around().
+      "--script-opts=osc-title=${media-title}," + ["playlist_prev", "playlist_next", "chapter_prev", "chapter_next"].map((b) =>
+        `osc-${b}_mbtn_left_command=script-message mpvb ${b.slice(-4)},osc-${b}_mbtn_mid_command=ignore,osc-${b}_mbtn_right_command=ignore`).join(","),
       "--volume-max=130", "--volume=" + volume, "--mute=" + (mute ? "yes" : "no"),
       ...(this.dry ? ["--screen=" + s.index, "--geometry=320x180+40+40", "--ao=null", "--focus-on=never", "--ontop"]
         // Out of full screen it is half as wide, on the same screen.
@@ -188,6 +193,8 @@ class Player extends EventEmitter {
   // Resolves when there is a picture; false when there will not be one.
   async load(m, at, gain) {
     this.loaded = false;
+    this.beside = "";
+    this.signs.clear();
     this.wanted = null;
     const options = { "force-media-title": m.title || "", start: String(at > 1 && !m.live ? at : 0), "volume-gain": String(gain || 0) };
     if (m.audio) options["audio-files"] = m.audio;
@@ -213,6 +220,23 @@ class Player extends EventEmitter {
     this.send("loadfile", m.video, "replace", -1, options);
     this.loaded = await shown;
     return this.loaded;
+  }
+
+  // mpv has the one video and the list is the server's, so its buttons for the
+  // previous and the next would be greyed out. An entry on either side, never
+  // opened, is enough for them to know there is one.
+  around(prev, next) {
+    const want = (prev ? "<" : "") + (next ? ">" : "");
+    if (!this.loaded || want === this.beside) return;
+    this.beside = want;
+    this.signs.clear();
+    const put = (k, ...where) => this.send("loadfile", "mpvb://" + k, ...where).then((r) => { if (r.ok && r.data && this.beside === want) this.signs.set(r.data.playlist_entry_id, k); });
+    this.send("playlist-clear");   // keeps the one that is playing
+    if (prev) put("prev", "insert-at", 0);
+    if (next) put("next", "append");
+    // The larger pair of buttons is for chapters, and these videos have none. One
+    // at the very start turns that pair on, to do the same.
+    this.send("set_property", "chapter-list", prev || next ? [{ title: "", time: 0 }] : []);
   }
 
   // Taps on +10 come faster than a seek lands, so each one counts from where

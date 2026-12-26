@@ -406,6 +406,7 @@ function state() {
 // Sent the moment something changes, to every page that is open.
 let queued = false;
 function push() {
+  if (phase === "playing") player.around(!!store.before(), !!store.after(true));
   if (queued) return;
   queued = true;
   setImmediate(() => {
