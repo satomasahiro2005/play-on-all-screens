@@ -116,8 +116,27 @@ async function add(tab, where) {
   });
 }
 
-chrome.runtime.onInstalled.addListener(({ reason }) => {
+// The buttons in YouTube's player. Registered rather than in the manifest, so
+// that nobody is asked for access to the site who has not turned them on.
+const YOUTUBE = "https://www.youtube.com/*";
+async function youtubeButtons(on) {
+  await chrome.scripting.unregisterContentScripts({ ids: ["youtube"] }).catch(() => {});
+  if (!on || !(await chrome.permissions.contains({ origins: [YOUTUBE] }))) return;
+  await chrome.scripting.registerContentScripts([{ id: "youtube", matches: [YOUTUBE], js: ["youtube.js"], runAt: "document_idle" }]);
+  for (const t of await chrome.tabs.query({ url: YOUTUBE })) chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["youtube.js"] }).catch(() => {});
+}
+
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason === "install") chrome.tabs.create({ url: "welcome.html" });
+  // An update forgets what was registered.
+  const { settings = {} } = await chrome.storage.local.get("settings");
+  if (settings.onYouTube) youtubeButtons(true);
+});
+
+chrome.permissions.onAdded.addListener(async ({ origins = [] }) => {
+  if (!origins.some((o) => o.includes("youtube.com"))) return;
+  const { settings = {} } = await chrome.storage.local.get("settings");
+  if (settings.onYouTube) youtubeButtons(true);
 });
 
 chrome.commands.onCommand.addListener(async (cmd) => {
@@ -127,7 +146,8 @@ chrome.commands.onCommand.addListener(async (cmd) => {
 });
 
 chrome.runtime.onMessage.addListener((req, sender, reply) => {
-  if (req.type === "add") add(req.tab, req.where).then(reply);
+  if (req.type === "add") add(req.tab || sender.tab, req.where).then(reply);
+  else if (req.type === "youtube") youtubeButtons(req.on).then(() => reply({ ok: true }), (e) => reply({ ok: false, error: String(e) }));
   else if (req.type === "wake") host({ action: "wake", url: (req.tab && req.tab.url) || "" }).then(reply);
   else if (req.type === "pause") pauseTab(req.tab.id).then(() => reply({ ok: true }));
   else if (req.type === "signin") {

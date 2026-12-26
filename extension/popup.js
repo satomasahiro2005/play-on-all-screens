@@ -44,6 +44,15 @@ async function start() {
       chrome.storage.local.set({ settings: now });
     };
   }
+  // The background does the rest: this window can close while Chrome asks.
+  chrome.permissions.contains({ origins: ["*://*.youtube.com/*"] }).then((has) => { $("onYouTube").checked = has && !!settings.onYouTube; });
+  $("onYouTube").onchange = async () => {
+    const on = $("onYouTube").checked;
+    const now = (await chrome.storage.local.get("settings")).settings || {};
+    chrome.storage.local.set({ settings: Object.assign(now, { onYouTube: on }) });
+    if (on && !(await chrome.permissions.request({ origins: ["*://*.youtube.com/*"] }))) { $("onYouTube").checked = false; return; }
+    ask({ type: "youtube", on });
+  };
   const id = (/[?&]v=([\w-]{11})/.exec(url) || /(?:youtu\.be|\/shorts|\/live)\/([\w-]{11})/.exec(url) || [])[1];
   const pic = id ? "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg" : (tab && tab.favIconUrl) || "";
   if (pic) $("thumb").src = pic;
