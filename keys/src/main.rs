@@ -265,6 +265,12 @@ mod tests {
     }
 }
 
+fn drop_out(keys: &mut Option<Keys>, lost: &mut Option<Keys>, again: &mut Instant, e: Box<dyn std::error::Error>) {
+    eprintln!("keyboard: {e}");
+    *lost = keys.take().or(lost.take());
+    *again = Instant::now() + Duration::from_secs(1);
+}
+
 unsafe fn run() -> R<()> {
     let title = std::env::args().nth(1).ok_or("which window?")?;
     let only = std::env::args().nth(2);
@@ -310,14 +316,16 @@ unsafe fn run() -> R<()> {
     });
 
     let mut front = if test { None } else { front::Front::open() };
-    let mut keys = None;
-    if !test && only.as_deref() != Some("front") {
+    let (mut keys, want) = (None, !test && only.as_deref() != Some("front"));
+    if want {
         match Keys::open() {
             Ok(k) => keys = Some(k),
             Err(e) if front.is_some() => eprintln!("front only: {e}"),
             Err(e) => return Err(e),
         }
     }
+    // The keyboard drops out now and then. What it was like before is kept for it.
+    let (mut lost, mut again) = (None::<Keys>, Instant::now() + Duration::from_secs(3));
     if !test && keys.is_none() && front.is_none() { return Err("no lights".into()); }
     let done = Arc::new(AtomicBool::new(false));
     let film = Arc::new(std::sync::Mutex::new(vec![]));
@@ -337,12 +345,23 @@ unsafe fn run() -> R<()> {
         let (mut held, start) = (Instant::now(), Instant::now());
         while !quit.load(Ordering::Relaxed) && IsWindow(win).as_bool() {
             let _ = rx.recv_timeout(Duration::from_millis(16)); // on with the sway if there is nothing new
-            if let Some(k) = &mut keys {
-                if held.elapsed() > Duration::from_millis(700) {
-                    held = Instant::now();
+            if want && keys.is_none() && Instant::now() > again {
+                again = Instant::now() + Duration::from_secs(3);
+                if let Ok(mut k) = Keys::open() {
+                    if let Some(l) = lost.take() { (k.mode, k.kind, k.ind, k.colors) = (l.mode, l.kind, l.ind, l.colors); }
+                    keys = Some(k);
+                    prev.clear();
+                    eprintln!("keyboard back");
+                }
+            }
+            if held.elapsed() > Duration::from_millis(700) {
+                held = Instant::now();
+                let r = keys.as_mut().map_or(Ok(()), |k| {
                     k.hold()?;
                     if k.last.is_none() && !prev.is_empty() { k.show(&prev)?; }
-                }
+                    Ok(())
+                });
+                if let Err(e) = r { drop_out(&mut keys, &mut lost, &mut again, e); }
             }
             let mut frame = None;
             while let Ok(f) = pool.TryGetNextFrame() { frame = Some(f); } // only the newest
@@ -365,7 +384,7 @@ unsafe fn run() -> R<()> {
                 if let Err(e) = f.show(&v) {
                     eprintln!("front: {e}");
                     front = None;
-                    if keys.is_none() { return Err(e); }
+                    if !want { return Err(e); }
                 }
             }
             if show.is_some() {
@@ -377,7 +396,7 @@ unsafe fn run() -> R<()> {
             let byte = |v: f32| (255. * v).round() as u8;
             let v: Vec<u8> = v.chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect(); // the keyboard takes green first
             if v != prev { changed += 1; prev = v; }
-            if let Some(k) = &mut keys { k.show(&prev)?; }
+            if let Err(e) = keys.as_mut().map_or(Ok(true), |k| k.show(&prev)) { drop_out(&mut keys, &mut lost, &mut again, e); }
             if test && t.elapsed() > Duration::from_secs(2) {
                 let s = t.elapsed().as_secs_f32();
                 println!("{}x{} captured {:.0}/s changed {:.0}/s first keys (g,r,b) {:?} space {:?}", size.Width, size.Height, n as f32 / s, changed as f32 / s, &prev[..9], &prev[77 * 3..78 * 3]);
@@ -392,6 +411,12 @@ unsafe fn run() -> R<()> {
     done.store(true, Ordering::Relaxed);
     if let Some(t) = show { let _ = t.join(); }
     if let Some(f) = &mut front { let _ = f.off(); }
+    if let (None, Some(l)) = (&keys, lost.take()) {
+        if let Ok(mut k) = Keys::open() {
+            (k.mode, k.kind, k.ind, k.colors) = (l.mode, l.kind, l.ind, l.colors);
+            keys = Some(k);
+        }
+    }
     if let Some(k) = &mut keys { k.restore()?; }
     r
 }
