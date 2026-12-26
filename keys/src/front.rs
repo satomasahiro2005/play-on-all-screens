@@ -1,17 +1,18 @@
 // A strip of WS2812 lights around the front of the computer, behind a small
 // board that takes colours over USB serial. It goes dark by itself when nothing
 // has come for a while, and holds the current down.
-use crate::{Spot, R};
+use crate::{ear::{Ear, Tap}, show::Show, Spot, R};
 use serialport::{SerialPort, SerialPortType};
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 // Up the right side, along the top to the left, down the left side.
-const SIDE: usize = 22;
-const TOP: usize = 10;
+pub const SIDE: usize = 22;
+pub const TOP: usize = 10;
 const GAIN: f32 = 0.35;
 
-pub struct Front { port: Box<dyn SerialPort>, last: Vec<u8>, sent: Instant }
+pub struct Front { port: Box<dyn SerialPort>, last: Vec<u8>, sent: Instant, pub gain: f32 }
 
 impl Front {
     pub fn open() -> Option<Self> {
@@ -26,14 +27,14 @@ impl Front {
             if port.write_all(b"GQ").is_err() { continue; }
             let mut name = [0u8; 14];
             if port.read_exact(&mut name).is_ok() && &name == b"galleria-front" {
-                return Some(Front { port, last: vec![], sent: Instant::now() });
+                return Some(Front { port, last: vec![], sent: Instant::now(), gain: GAIN });
             }
         }
         None
     }
     // r, g, b of every light, linear, 0 to 1.
     pub fn show(&mut self, lin: &[f32]) -> R<()> {
-        let v: Vec<u8> = lin.iter().map(|v| (255. * GAIN * v).round() as u8).collect();
+        let v: Vec<u8> = lin.iter().map(|v| (255. * self.gain * v).round() as u8).collect();
         if v == self.last && self.sent.elapsed() < Duration::from_millis(500) { return Ok(()); }
         self.port.write_all(&frame(&v))?;
         self.last = v;
@@ -41,6 +42,34 @@ impl Front {
         Ok(())
     }
     pub fn off(&mut self) -> R<()> { Ok(self.port.write_all(&frame(&[0; (SIDE * 2 + TOP) * 3]))?) }
+}
+
+// A light show in time with whatever the computer is playing, until told to stop.
+pub unsafe fn party(mut f: Front, quit: &AtomicBool) -> R<()> {
+    f.gain = 1.;
+    let (mut tap, mut ear, mut show): (Option<Tap>, _, _) = (None, Ear::new(48000.), Show::new());
+    let (mut v, mut heard, mut looked, mut step) = (vec![], Instant::now(), Instant::now() - Duration::from_secs(9), 512. / 48000.);
+    while !quit.load(Ordering::Relaxed) {
+        if looked.elapsed() > Duration::from_secs(2) {
+            looked = Instant::now();
+            if tap.as_ref().map_or(true, |t| t.moved()) {
+                tap = Tap::open().ok();
+                if let Some(t) = &tap { (ear, step) = (Ear::new(t.hz), 512. / t.hz); }
+            }
+        }
+        if tap.as_ref().is_some_and(|t| t.read(&mut v).is_err()) { tap = None; }
+        // Nothing comes while nothing plays; that is silence too.
+        if !v.is_empty() { heard = Instant::now(); }
+        else if heard.elapsed() > Duration::from_millis(60) { v.resize((0.03 / step * 512.) as usize, 0.); heard += Duration::from_millis(30); }
+        let all = ear.hear(&v);
+        v.clear();
+        if !all.is_empty() {
+            for h in &all { show.hear(h, step); }
+            f.show(&show.draw())?;
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    f.off()
 }
 
 fn frame(v: &[u8]) -> Vec<u8> {

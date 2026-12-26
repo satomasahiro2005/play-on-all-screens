@@ -1,13 +1,20 @@
-// Puts one window's live picture on the keys of a Keychron J9, and its edges on
-// a strip of lights around the front of the computer (front.rs). Either will do.
+// Puts one window's live picture on the keys of a Keychron J9, and a light show in
+// time with the sound on a strip around the front of the computer (front.rs).
+// Either will do.
 //
-//   keys.exe <title of the window> [test | front]
+//   keys.exe <title of the window> [test | front | film]
+//   keys.exe - party
+//
+// front: only the strip. film: the edges of the picture on it, not the show.
+// party: only the show, whatever is playing.
 //
 // Reads the window the way a screen recorder does, so it does not matter what
 // is in front of it, lets the GPU shrink the picture, and sends 84 colours.
 // Leaves when the window does or stdin closes, and puts the lights back.
 // Needs the patched firmware: github.com/satomasahiro2005/keychron-j9-video
+mod ear;
 mod front;
+mod show;
 mod tone;
 use hidapi::{HidApi, HidDevice};
 use std::io::Read;
@@ -263,6 +270,16 @@ unsafe fn run() -> R<()> {
     let only = std::env::args().nth(2);
     let test = only.as_deref() == Some("test"); // says what it would send, touches no lights
     RoInitialize(RO_INIT_MULTITHREADED)?;
+    if only.as_deref() == Some("party") {
+        let quit = Arc::new(AtomicBool::new(false));
+        let q = quit.clone();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 64];
+            while matches!(std::io::stdin().read(&mut b), Ok(n) if n > 0) {}
+            q.store(true, Ordering::Relaxed);
+        });
+        return front::party(front::Front::open().ok_or("no strip")?, &quit);
+    }
     let (t, name) = (Instant::now(), HSTRING::from(&title));
     let win = loop {
         if let Ok(h) = FindWindowW(None, &name) { if !h.is_invalid() { break h; } }
@@ -302,6 +319,14 @@ unsafe fn run() -> R<()> {
         }
     }
     if !test && keys.is_none() && front.is_none() { return Err("no lights".into()); }
+    let done = Arc::new(AtomicBool::new(false));
+    let show = if only.as_deref() == Some("film") { None } else { front.take() }.map(|f| {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+            if let Err(e) = front::party(f, &done) { eprintln!("front: {e}"); }
+        })
+    });
     let mut eye = Eye { dev, ctx, small: None };
     let (at, rim) = (centres(), front::spots());
     let (mut tone, mut rim_tone) = (tone::Tone::default(), tone::Tone::default());
@@ -342,7 +367,10 @@ unsafe fn run() -> R<()> {
                     if keys.is_none() { return Err(e); }
                 }
             }
-            if keys.is_none() && !test { continue; }
+            if keys.is_none() && !test {
+                if front.is_none() { std::thread::sleep(Duration::from_millis(100)); }
+                continue;
+            }
             let Some(v) = eye.look(&at, sway, &mut tone)? else { continue };
             let byte = |v: f32| (255. * v).round() as u8;
             let v: Vec<u8> = v.chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect(); // the keyboard takes green first
@@ -359,6 +387,8 @@ unsafe fn run() -> R<()> {
     let r = watch();
     let _ = session.Close();
     let _ = pool.Close();
+    done.store(true, Ordering::Relaxed);
+    if let Some(t) = show { let _ = t.join(); }
     if let Some(f) = &mut front { let _ = f.off(); }
     if let Some(k) = &mut keys { k.restore()?; }
     r
