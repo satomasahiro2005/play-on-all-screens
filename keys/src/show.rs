@@ -5,8 +5,12 @@
 // The keys are the front of a party speaker: two woofers and a frame around them
 // (Part). The frame runs with the strip, the woofers turn against each other and
 // their middles jump with the bass.
+//
+// Under a cover, which is no film, it is not the place in the picture that gives a
+// light its colour: every stretch has one of the colours of the cover, and they
+// change places on the beat (paint).
 use crate::ear::Heard;
-use crate::Spot;
+use crate::{palette::Color, Spot};
 use crate::front::{SIDE, TOP};
 
 const N: usize = SIDE * 2 + TOP;
@@ -48,11 +52,12 @@ pub struct Show {
     look: usize, beats: usize,
     since: f32, period: f32, from: f32, side: f32, pulse: f32, wild: f32, on: f32, room: f32, gloom: f32,
     flares: Vec<(usize, f32)>, sparks: Vec<(usize, f32)>, seed: u32,
+    pub colors: Vec<Color>, paint: f32, clock: f32,
 }
 
 impl Show {
     pub fn new() -> Self {
-        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7 }
+        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], paint: 0., clock: 0. }
     }
     fn dice(&mut self, n: usize) -> usize {
         self.seed ^= self.seed << 13;
@@ -69,6 +74,8 @@ impl Show {
     pub fn hear(&mut self, h: &Heard, dt: f32, film: &[f32]) {
         self.on = if h.silent { (self.on - dt / 0.8).max(0.) } else { (self.on + dt / 0.15).min(1.) };
         self.since += dt;
+        self.clock = (self.clock + dt) % 36000.;
+        self.paint = if self.colors.is_empty() { (self.paint - dt / 0.5).max(0.) } else { (self.paint + dt / 0.5).min(1.) };
         self.pulse = (self.pulse * (-dt / 0.16).exp()).max(h.low * h.low * 0.5);
         // With no beat for a while it is just the picture.
         let want = if self.since < 2.2 { 1. } else { 0. };
@@ -81,7 +88,7 @@ impl Show {
         self.flares.retain(|s| s.1 > 0.);
         self.sparks.retain(|s| s.1 > 0.);
         if h.beat {
-            self.from = self.turn().rem_euclid(1.);
+            self.from = self.turn().rem_euclid(840.); // all the colours come round in this
             self.since = 0.;
             self.period = h.period;
             self.pulse = 1.;
@@ -94,17 +101,36 @@ impl Show {
             for _ in 0..4 + self.dice(4) { let at = self.dice(1 << 16); self.sparks.push((at, 0.14)); }
         }
     }
-    // The bright stretches, 0 to 1, at a place on the ring: 0 is the bottom right, and
-    // on up the right side.
-    fn run(&self, at: f32, arms: f32) -> f32 {
+    // The bright stretches, 0 to 1, at a place on the ring, and which one it is: 0 is
+    // the bottom right, and on up the right side.
+    fn run(&self, at: f32, arms: f32) -> (f32, i32) {
         // How far behind a head this is, 0 to 1 of the way to the next.
-        let u = ((self.turn() - at) * self.side * arms).rem_euclid(1.);
-        (u / 0.06).min(1.) * (1. - u).powi(if arms == 1. { 2 } else { 3 })
+        let u = (self.turn() - at) * self.side * arms;
+        let (n, u) = (u.floor() as i32, u.rem_euclid(1.));
+        ((u / 0.06).min(1.) * (1. - u).powi(if arms == 1. { 2 } else { 3 }), n)
+    }
+    // The colour of a light: that of the picture, or the which-th of the cover. While
+    // there is no beat those flow slowly by (at: how far along). flash is white on top.
+    fn color(&self, film: &[f32], which: i32, at: f32, flash: f32) -> Color {
+        let film = [film[0], film[1], film[2]];
+        if self.colors.is_empty() || self.paint == 0. { return film; }
+        let n = self.colors.len();
+        let on = |i: i32| self.colors[i.rem_euclid(n as i32) as usize];
+        let f = at * 1.5 + self.clock * 0.12;
+        let (a, b, k) = (on(f.floor() as i32), on(f.floor() as i32 + 1), f.rem_euclid(1.));
+        let k = k * k * (3. - 2. * k);
+        let hit = on(which);
+        [0, 1, 2].map(|i| {
+            let slow = a[i] + (b[i] - a[i]) * k;
+            let v = slow + (hit[i] - slow) * self.wild;
+            let v = v + (1. - v) * 0.7 * flash;
+            film[i] + (v - film[i]) * self.paint
+        })
     }
     // How bright each light is, 0 to 1, and how much of that runs or flares.
     fn light(&self) -> Vec<(f32, f32)> {
         let mut out: Vec<(f32, f32)> = (0..N).map(|i| {
-            let run = self.run(i as f32 / RING, ARMS[self.look]) * (0.65 + 0.35 * self.pulse);
+            let run = self.run(i as f32 / RING, ARMS[self.look]).0 * (0.65 + 0.35 * self.pulse);
             let calm = 0.35;
             (calm + (run.max(0.10 + 0.10 * self.pulse) - calm) * self.wild, run * self.wild)
         }).collect();
@@ -113,17 +139,25 @@ impl Show {
     }
     // The keys, each in the colour it has in the picture. None of them goes dark.
     pub fn keys(&self, keys: &[Spot], film: &[f32]) -> Vec<f32> {
-        let (gloom, arms, hit) = (dark(film), ARMS[self.look], self.pulse);
-        let mut out = Vec::with_capacity(film.len());
+        let (gloom, arms, hit) = (dark(film) * (1. - self.paint), ARMS[self.look], self.pulse);
+        let (beat, mut out) = (self.beats as i32, Vec::with_capacity(film.len()));
         for (i, (s, c)) in keys.iter().zip(film.chunks(3)).enumerate() {
-            let run = match part(s) {
+            let spark = self.sparks.iter().filter(|(k, _)| k % keys.len() == i).map(|(_, left)| (left / 0.10).min(1.)).fold(0., f32::max);
+            let half = (s.x > 0.5) as i32;
+            let (run, which) = match part(s) {
                 Part::Frame(at) => {
-                    let spark = self.sparks.iter().filter(|(k, _)| k % keys.len() == i).map(|(_, left)| (left / 0.10).min(1.)).fold(0., f32::max);
-                    (self.run(at, arms) * (0.75 + 0.25 * hit)).max(0.09 + 0.12 * hit).max(spark)
+                    let (v, n) = self.run(at, arms);
+                    ((v * (0.75 + 0.25 * hit)).max(0.09 + 0.12 * hit).max(spark), n)
                 }
-                Part::Ring(at) => (self.run(at, arms.min(2.)) * (0.75 + 0.25 * hit)).max(0.09 + 0.25 * hit),
-                Part::Cone => 0.09 + 0.91 * hit.powf(1.5),
+                Part::Ring(at) => {
+                    let (v, n) = self.run(at, arms.min(2.));
+                    ((v * (0.75 + 0.25 * hit)).max(0.09 + 0.25 * hit), n + beat + half)
+                }
+                Part::Cone => (0.09 + 0.91 * hit.powf(1.5), beat + half + 1),
             };
+            // Under a cover the sparks are everywhere, and there is more light between beats.
+            let run = run.max(spark * self.paint).max(0.16 * self.paint);
+            let c = self.color(c, which, s.x + s.y * 0.3, spark);
             // The parts have to show whatever the picture is, so where they are bright a
             // colour is as bright as it gets without turning into another.
             let most = (1. / c[0].max(c[1]).max(c[2]).max(0.01)).clamp(1., 8.);
@@ -135,9 +169,17 @@ impl Show {
     }
     // film: the edges of the picture. r, g, b of every light, linear, 0 to 1.
     pub fn draw(&self, film: &[f32]) -> Vec<f32> {
-        self.light().iter().enumerate().flat_map(|(i, (v, run))| (0..3).map(move |k| {
-            (film.get(i * 3 + k).unwrap_or(&0.) * v * self.room + WHITE[k] * run * self.gloom) * self.on
-        })).collect()
+        let mut out: Vec<f32> = self.light().iter().enumerate().flat_map(|(i, (v, run))| {
+            let at = i as f32 / RING;
+            let flash = self.flares.iter().filter(|(k, _)| *k == i).map(|(_, left)| (left / 0.08).min(1.)).fold(0., f32::max);
+            let c = self.color(film.get(i * 3..i * 3 + 3).unwrap_or(&[0.; 3]), self.run(at, ARMS[self.look]).1, at * 2., flash);
+            let room = self.room + (1. - self.room) * self.paint;
+            [0, 1, 2].map(|k| (c[k] * v * room + WHITE[k] * run * self.gloom * (1. - self.paint)) * self.on)
+        }).collect();
+        // The colours of a cover are all full on, so what they draw is held down here.
+        let full = out.iter().sum::<f32>() * 20.;
+        if self.paint > 0. && full > DRAW { for v in &mut out { *v *= 1. + (DRAW / full - 1.) * self.paint; } }
+        out
     }
 }
 

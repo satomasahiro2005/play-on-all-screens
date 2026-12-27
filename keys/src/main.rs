@@ -17,6 +17,7 @@
 mod ear;
 mod front;
 mod music;
+mod palette;
 mod show;
 mod tone;
 use hidapi::{HidApi, HidDevice};

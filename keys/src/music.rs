@@ -3,9 +3,9 @@
 // how many of them to a thousand seconds, four bytes each, then the pictures (red,
 // green, blue and one that is not used). A cover is a clip of one.
 //
-// A cover does not move, so the keys drift slowly over it. They and the strip get
-// brighter and darker with the beat (show.rs).
-use crate::{average, centres, front, show::Show, tone::Tone, Board, Spot, View, R};
+// A film is shown as it is, brighter and darker with the beat. Of a cover only the
+// colours are taken, and the lights make their own show of them (show.rs).
+use crate::{average, centres, front, palette, show::Show, tone::Tone, Board, Spot, View, R};
 use std::io::Read;
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +26,7 @@ impl Clip {
         for p in data.chunks_mut(4) { p.swap(0, 2); }
         Ok(Clip { w, h, n, fps: fps as f32 / 1000., data })
     }
+    pub fn colors(&self) -> Vec<palette::Color> { if self.n == 1 { palette::of(&self.data) } else { vec![] } }
     fn one(&self, i: usize, spots: &[Spot], view: &View) -> Vec<f32> {
         let size = self.w * self.h * 4;
         average(&self.data[i.min(self.n - 1) * size..][..size], self.w * 4, self.w, self.h, spots, view)
@@ -44,7 +45,8 @@ impl Clip {
         if f < seam { mix(self.at(turn + f, spots, view), &v, f / seam) } else { v }
     }
     // The keyboard is far wider than a cover or a film, so it takes in a part of the
-    // height and moves up and down it: a cover all the way, a film only a little.
+    // height and moves up and down it: a film only a little. A cover is only there while
+    // one goes over into the other.
     fn keys(&self, t: f32) -> View {
         let (w, shape) = (0.9, self.w as f32 / self.h as f32);
         let h = (w * shape / 1.78).max(0.42);
@@ -109,7 +111,10 @@ pub unsafe fn run(test: bool) -> R<()> {
     while !quit.load(Ordering::Relaxed) {
         let turn = Instant::now();
         let t = start.elapsed().as_secs_f32();
-        while let Ok(c) = rx.try_recv() { stage.put(c, t); }
+        while let Ok(c) = rx.try_recv() {
+            if let Ok(mut s) = show.lock() { s.colors = c.colors(); }
+            stage.put(c, t);
+        }
         board.tick();
         if let Some((v, rim)) = stage.look(t) {
             if let Ok(mut f) = film.lock() { *f = rim; }
@@ -179,7 +184,10 @@ mod tests {
         let get = |k: &str| std::env::var(k).unwrap();
         let sound: Vec<f32> = std::fs::read(get("KEYS_RAW")).unwrap().chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
         let (mut ear, mut show, mut stage) = (Ear::new(), Show::new(), Stage::new());
-        stage.put(Clip::read(&mut &std::fs::read(get("KEYS_CLIP")).unwrap()[..]).unwrap(), 0.);
+        let c = Clip::read(&mut &std::fs::read(get("KEYS_CLIP")).unwrap()[..]).unwrap();
+        show.colors = c.colors();
+        println!("{:.2?}", show.colors);
+        stage.put(c, 0.);
         let (keys, dt, mut out, mut done) = (centres(), HOP as f32 / HZ, vec![], 0);
         let mut last = vec![];
         for (i, h) in ear.hear(&sound).iter().enumerate() {
