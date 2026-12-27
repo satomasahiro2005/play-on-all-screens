@@ -204,6 +204,17 @@ pub mod tests {
     }
     #[test]
     fn beats_fall_on_the_kicks() { for bpm in [90., 110., 128., 150., 174.] { check(bpm, true); } }
+    // Below 80 a minute there are two beats to a kick, one of them on it.
+    #[test]
+    fn slow_songs_count_double() {
+        for bpm in [55., 62., 70., 76.] {
+            let mut ear = Ear::new();
+            let n = ear.hear(&song(bpm, 24., true)).iter().skip((8. * 48000.) as usize / HOP).filter(|h| h.beat).count() as f32;
+            println!("{bpm}: {n} beats in 16 s, {:.0} a minute", 60. / ear.period);
+            assert!((n - 32. * bpm / 60.).abs() <= 3., "{n}");
+            assert!((60. / ear.period - 2. * bpm).abs() < 6.);
+        }
+    }
     #[test]
     fn nothing_from_silence() { assert!(Ear::new().hear(&vec![0.; 48000 * 3]).iter().all(|h| !h.beat && !h.snap)); }
     // cargo test --release live -- --ignored --nocapture

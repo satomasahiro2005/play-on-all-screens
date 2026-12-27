@@ -28,6 +28,7 @@ Beats *beats_new(double rate) {
   b->rate = rate;
   b->engine.sink.context = b.get();
   b->engine.sink.forward = &Beats::forward;
+  b->engine.setRange(80.0, 240.0); // beats a minute; slower songs are counted double
   b->engine.prepare(static_cast<std::uint32_t>(rate), rate);
   return b.release();
 }
