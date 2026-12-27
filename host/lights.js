@@ -1,92 +1,44 @@
-// What the lights show (keys/): mpv's picture, or the cover of what Spotify is
-// playing. keys.exe puts them back when its input closes, so it also does when this
-// process goes away. The next one starts only after that: it would take the last
-// one's colours for the keyboard's own.
+// Lights around the desk that show the picture too, where there are some: this tells
+// desk-lights (github.com/satomasahiro2005/desk-lights) which window it is in. It does
+// the rest, and what it shows while nothing plays here is its own business.
 "use strict";
 
-const { spawn, execFile } = require("child_process");
-const fs = require("fs");
-const path = require("path");
+const http = require("http");
 
-const EXE = path.join(__dirname, "keys.exe");
-
-// A clip as keys.exe takes it (keys/src/music.rs): so many pictures of this size,
-// four bytes to a pixel: red, green, blue and one that is not used.
-function clip(w, h, fps, data) {
-  const n = Math.floor(data.length / (w * h * 4));
-  if (!n) return null;
-  const head = Buffer.alloc(16);
-  [w, h, n, Math.round(fps * 1000)].forEach((v, i) => head.writeUInt32LE(v, i * 4));
-  return Buffer.concat([head, data.subarray(0, n * w * h * 4)]);
-}
-
-// The tempo of a song as keys.exe takes it: between so many beats a minute, or
-// wherever it likes.
-function pace(range) {
-  const ok = Array.isArray(range) && range.length === 2 && range.every((v) => v >= 40 && v <= 240) && range[0] < range[1];
-  const word = Buffer.alloc(16);
-  if (ok) range.forEach((v, i) => word.writeUInt32LE(Math.round(v * 1000), 4 + i * 4));
-  return word;
-}
-
-// The film of a song. It is seven seconds or so, upright.
-function film(ffmpeg, url) {
-  return new Promise((resolve, reject) => {
-    execFile(ffmpeg, ["-v", "error", "-i", url, "-t", "12", "-an", "-vf", "fps=30,scale=72:128:flags=area", "-pix_fmt", "rgba", "-f", "rawvideo", "-"],
-      { windowsHide: true, timeout: 20000, maxBuffer: 32e6, encoding: "buffer" }, (e, out) => (e ? reject(e) : resolve(clip(72, 128, 30, out))));
-  });
-}
+const EVERY = 4000;              // in case it was started after the player
 
 class Lights {
-  // opts: { log, dry, title } - title is that of mpv's window
-  constructor(opts) {
-    Object.assign(this, { here: fs.existsSync(EXE), exe: EXE, before: [], source: "", child: null, leaving: false, picture: null, tempo: null }, opts);
+  // now: says { window, paused, on } while the player is open. changed: called when the
+  // lights have come or gone.
+  constructor(now, changed, dry, port = 8778) {
+    Object.assign(this, { now, changed, port, here: false, said: "", at: 0 });
+    if (dry) this.tell = () => {}; else setInterval(() => this.tell(), EVERY).unref();
   }
 
-  // "mpv", "music", or "" for neither
-  want(source) {
-    if (!this.here || source === this.source) return;
-    this.source = source;
-    if (this.child) this.leave(); else this.start();
+  tell() {
+    const now = this.now() || { window: "" };
+    const what = JSON.stringify(now);
+    if (what === this.said && (!now.window || Date.now() - this.at < EVERY - 100)) return;
+    [this.said, this.at] = [what, Date.now()];
+    this.ask(what).then((here) => {
+      if (here === this.here) return;
+      this.here = here;
+      this.changed();
+    });
   }
 
-  leave() {
-    if (this.leaving) return;
-    this.leaving = true;
-    const k = this.child;
-    k.stdin.end();
-    setTimeout(() => { if (this.child === k) k.kill(); }, 8000).unref();
-  }
-
-  start() {
-    if (!this.source) return;
-    const music = this.source === "music";
-    const k = this.child = spawn(this.exe, [...this.before, ...(music ? ["-", "music"] : [this.title]), ...(this.dry ? ["test"] : [])], { windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
-    const gone = () => {
-      if (this.child !== k) return;
-      this.child = null;
-      const next = this.leaving;
-      this.leaving = false;
-      if (next) this.start();
-    };
-    k.stdin.on("error", () => {});
-    k.stderr.on("data", (d) => this.log("KEYS", String(d).trim()));
-    k.on("error", (e) => { this.log("KEYS-FAIL", String(e)); gone(); });
-    k.on("exit", gone);
-    if (music) for (const w of [this.tempo, this.picture]) if (w) k.stdin.write(w);
-  }
-
-  show(picture) {
-    this.picture = picture;
-    if (this.source !== "music") return;
-    if (!this.child) this.start();   // it had nothing to light up the last time
-    else if (!this.leaving) this.child.stdin.write(picture);
-  }
-
-  beat(range) {
-    this.tempo = pace(range);
-    if (this.source === "music" && this.child && !this.leaving) this.child.stdin.write(this.tempo);
+  ask(what) {
+    return new Promise((resolve) => {
+      const req = http.request({ host: "127.0.0.1", port: this.port, path: "/video", method: "POST", timeout: 1500 }, (res) => {
+        let b = "";
+        res.on("data", (d) => { b += d; });
+        res.on("end", () => { try { resolve(JSON.parse(b).lights === true); } catch (e) { resolve(false); } });
+      });
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => resolve(false));
+      req.end(what);
+    });
   }
 }
 
-module.exports = { Lights, clip, film, pace };
+module.exports = { Lights };
