@@ -9,6 +9,8 @@
 // Under a cover, which is no film, it is not the place in the picture that gives a
 // light its colour: every stretch has one of a family of colours of the cover, and
 // they change places on the beat. If there are more families they take turns (paint).
+// The one far colour that goes with a family leads the stretches, and is in the
+// middle of the woofers for the moment of every fourth beat.
 use crate::ear::Heard;
 use crate::{palette::{Color, Family}, Spot};
 use crate::front::{SIDE, TOP};
@@ -110,25 +112,27 @@ impl Show {
         }
     }
     // The bright stretches, 0 to 1, at a place on the ring, and which one it is: 0 is
-    // the bottom right, and on up the right side.
-    fn run(&self, at: f32, arms: f32) -> (f32, i32) {
+    // the bottom right, and on up the right side. The last is 1 at the head of it.
+    fn run(&self, at: f32, arms: f32) -> (f32, i32, f32) {
         // How far behind a head this is, 0 to 1 of the way to the next.
         let u = (self.turn() - at) * self.side * arms;
         let (n, u) = (u.floor() as i32, u.rem_euclid(1.));
-        ((u / 0.06).min(1.) * (1. - u).powi(if arms == 1. { 2 } else { 3 }), n)
+        ((u / 0.06).min(1.) * (1. - u).powi(if arms == 1. { 2 } else { 3 }), n, (4. - u * RING / arms).clamp(0., 1.))
     }
     // The colour of a light: that of the picture, or the which-th of the cover. While
-    // there is no beat those flow slowly by (at: how far along). flash is white on top.
-    fn color(&self, film: &[f32], which: i32, at: f32, flash: f32) -> Color {
+    // there is no beat those flow slowly by (at: how far along). far is how much of the far colour, flash is
+    // white on top.
+    fn color(&self, film: &[f32], which: i32, at: f32, far: f32, flash: f32) -> Color {
         let film = [film[0], film[1], film[2]];
         if self.colors.is_empty() || self.paint == 0. { return film; }
         let (old, new) = (self.colors[self.before % self.colors.len()], self.colors[self.family % self.colors.len()]);
         let over = (self.turned / 0.5).min(1.);
-        let on = |i: i32| { let (a, b) = (old[i.rem_euclid(4) as usize], new[i.rem_euclid(4) as usize]); [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * over) };
+        let both = |a: Color, b: Color, k: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
+        let on = |i: i32| both(old.own[i.rem_euclid(4) as usize], new.own[i.rem_euclid(4) as usize], over);
         let f = at * 1.5 + self.clock * 0.12;
         let (a, b, k) = (on(f.floor() as i32), on(f.floor() as i32 + 1), f.rem_euclid(1.));
         let k = k * k * (3. - 2. * k);
-        let hit = on(which);
+        let hit = both(on(which), both(old.far, new.far, over), far);
         [0, 1, 2].map(|i| {
             let slow = a[i] + (b[i] - a[i]) * k;
             let v = slow + (hit[i] - slow) * self.wild;
@@ -157,20 +161,20 @@ impl Show {
         for (i, (s, c)) in keys.iter().zip(film.chunks(3)).enumerate() {
             let spark = self.sparks.iter().filter(|(k, _)| k % keys.len() == i).map(|(_, left)| (left / 0.10).min(1.)).fold(0., f32::max);
             let half = (s.x > 0.5) as i32;
-            let (run, which) = match part(s) {
+            let (run, which, far) = match part(s) {
                 Part::Frame(at) => {
-                    let (v, n) = self.run(at, arms);
-                    ((v * (0.75 + 0.25 * hit)).max(0.09 + 0.12 * hit).max(spark), n)
+                    let (v, n, head) = self.run(at, arms);
+                    ((v * (0.75 + 0.25 * hit)).max(0.09 + 0.12 * hit).max(spark), n, head)
                 }
                 Part::Ring(at) => {
-                    let (v, n) = self.run(at, arms.min(2.));
-                    ((v * (0.75 + 0.25 * hit)).max(0.09 + 0.25 * hit), n + beat + half)
+                    let (v, n, _) = self.run(at, arms.min(2.));
+                    ((v * (0.75 + 0.25 * hit)).max(0.09 + 0.25 * hit), n + beat + half, 0.)
                 }
-                Part::Cone => (0.09 + 0.91 * hit.powf(1.5), beat + half + 1),
+                Part::Cone => (0.09 + 0.91 * hit.powf(1.5), beat + half + 1, if beat % 4 == 1 { hit } else { 0. }),
             };
             // Under a cover the sparks are everywhere, and there is more light between beats.
             let run = run.max(spark * self.paint).max(0.16 * self.paint);
-            let c = self.color(c, which, s.x + s.y * 0.3, spark);
+            let c = self.color(c, which, s.x + s.y * 0.3, far, spark);
             // The parts have to show whatever the picture is, so where they are bright a
             // colour is as bright as it gets without turning into another.
             let most = (1. / c[0].max(c[1]).max(c[2]).max(0.01)).clamp(1., 8.);
@@ -184,7 +188,8 @@ impl Show {
     pub fn draw(&self, film: &[f32]) -> Vec<f32> {
         let mut out: Vec<f32> = self.light().iter().enumerate().flat_map(|(i, (v, run))| {
             let at = i as f32 / RING;
-            let c = self.color(film.get(i * 3..i * 3 + 3).unwrap_or(&[0.; 3]), self.run(at, ARMS[self.look]).1, at * 2., 0.);
+            let (_, n, head) = self.run(at, ARMS[self.look]);
+            let c = self.color(film.get(i * 3..i * 3 + 3).unwrap_or(&[0.; 3]), n, at * 2., head, 0.);
             let room = self.room + (1. - self.room) * self.paint;
             [0, 1, 2].map(|k| (c[k] * v * room + WHITE[k] * run * self.gloom * (1. - self.paint)) * self.on)
         }).collect();
@@ -290,7 +295,7 @@ mod tests {
     #[test]
     fn no_white_on_the_strip_under_a_cover() {
         let mut show = Show::new();
-        show.colors = vec![[[1., 0., 0.]; 4], [[0., 0., 1.]; 4]];
+        show.colors = vec![Family { own: [[1., 0., 0.]; 4], far: [0., 0., 1.] }, Family { own: [[0., 0., 1.]; 4], far: [1., 0., 0.] }];
         let mut ear = Ear::new();
         for (i, h) in ear.hear(&song(128., 16., true)).iter().enumerate() {
             show.hear(h, HOP as f32 / HZ, &scene());
@@ -300,7 +305,7 @@ mod tests {
     #[test]
     fn the_whole_strip_jumps_on_the_beat() {
         let mut show = Show::hard();
-        show.colors = vec![[[1., 0.1, 0.1], [0.1, 0.2, 1.], [1., 0.1, 0.1], [1., 0.4, 0.4]]];
+        show.colors = vec![Family { own: [[1., 0.1, 0.1], [0.1, 0.2, 1.], [1., 0.1, 0.1], [1., 0.4, 0.4]], far: [0.1, 0.2, 1.] }];
         let (mut ear, mut all) = (Ear::new(), vec![]);
         for h in ear.hear(&song(128., 20., true)) {
             show.hear(&h, HOP as f32 / HZ, &scene());
