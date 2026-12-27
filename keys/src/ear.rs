@@ -9,6 +9,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 // Beats a minute. Slower songs are counted double.
 pub const RANGE: (f32, f32) = (80., 240.);
 const WIN: usize = 1024;
+const AFTER: usize = 2; // steps, of the 7 around a beat
 pub const HOP: usize = 512;
 pub const HZ: f32 = 48000.;
 
@@ -73,15 +74,71 @@ pub struct Heard {
     pub silent: bool,
 }
 
+// One tracker, looking between so many beats a minute.
+struct Track { beats: *mut Beats, since: f64, due: VecDeque<(f64, f32)>, last: f64, gaps: VecDeque<(f64, f32)>, hits: VecDeque<(f64, f32)> }
+
+impl Drop for Track { fn drop(&mut self) { unsafe { beats_free(self.beats) } } }
+
+impl Track {
+    const LONG: f64 = 10.; // how far back it is judged, in seconds
+    fn new(range: (f32, f32), now: f64) -> Self {
+        let beats = unsafe { beats_new(HZ as f64) };
+        unsafe { beats_range(beats, range.0 as f64, range.1 as f64) }
+        Track { beats, since: now, due: VecDeque::new(), last: now, gaps: VecDeque::new(), hits: VecDeque::new() }
+    }
+    // The spacing, if a beat falls before then.
+    fn hear(&mut self, s: &[f32], until: f64) -> Option<f32> {
+        unsafe {
+            beats_feed(self.beats, s.as_ptr(), s.len());
+            let (mut time, mut period, mut sure) = (0., 0., 0);
+            while beats_next(self.beats, &mut time, &mut period, &mut sure) != 0 { if sure != 0 { self.due.push_back((self.since + time, period as f32)); } }
+        }
+        let mut beat = None;
+        while self.due.front().is_some_and(|d| d.0 <= until) {
+            let (t, period) = self.due.pop_front().unwrap();
+            self.gaps.push_back((t, (t - self.last) as f32));
+            self.last = t;
+            beat = Some(period);
+        }
+        while self.gaps.front().is_some_and(|g| g.0 < until - Self::LONG) { self.gaps.pop_front(); }
+        beat
+    }
+    // What there was to hear around a beat, once it is AFTER steps back.
+    fn weigh(&mut self, now: f64, dt: f64, most: f32) {
+        let at = now - AFTER as f64 * dt;
+        if (self.last - at).abs() <= dt / 2. && self.hits.back().map_or(true, |h| h.0 < self.last) { self.hits.push_back((self.last, most)); }
+        while self.hits.front().is_some_and(|h| h.0 < now - Self::LONG) { self.hits.pop_front(); }
+    }
+    fn hit(&self) -> f32 { self.hits.iter().map(|h| h.1).sum::<f32>() / self.hits.len().max(1) as f32 }
+    // The usual spacing, and how much of the last while had beats at it, 0 to 1. One that
+    // looks where the tempo is not stumbles all the time.
+    fn even(&self, now: f64) -> (f32, f32) {
+        let mut all: Vec<f32> = self.gaps.iter().map(|g| g.1).collect();
+        if all.len() < 6 { return (0., 0.); }
+        all.sort_by(f32::total_cmp);
+        let mid = all[all.len() / 2];
+        (mid, all.iter().filter(|g| (*g / mid - 1.).abs() < 0.12).sum::<f32>() / (now - self.since).min(Self::LONG) as f32)
+    }
+    // Whether to go by this one, which was told, and not by the free one. Twice or half as
+    // fast is the same beat, and there it knows better, though half of its beats may be
+    // on nothing much. Anything else has to be as steady and to fall on as much sound:
+    // three beats to two can be steady and wrong.
+    fn holds(&self, free: &Track, now: f64, so_far: bool) -> bool {
+        let ((mid, even), (its_mid, its)) = (self.even(now), free.even(now));
+        let ratio = its_mid / mid.max(0.01);
+        let same = |r: f32| (ratio / r - 1.).abs() < 0.035;
+        let (steady, sound) = if same(0.5) || same(2.) { (0.35, 0.45) } else if so_far { (0.15, 0.85) } else { (0.05, 0.95) };
+        even > 0. && even > its - steady && self.hit() > free.hit() * sound
+    }
+}
+
 pub struct Ear {
-    beats: *mut Beats, due: VecDeque<(f64, f32)>, fed: f64,
+    free: Track, told: Option<Track>, trust: bool, fed: f64, loud: VecDeque<f32>,
     dt: f32, buf: Vec<f32>, prev: Vec<f32>, now: f32,
     lows: VecDeque<f32>, highs: VecDeque<f32>,
     top_low: f32, quiet: f32,
     last_beat: f32, last_sure: f32, last_snap: f32, period: f32, held: f32, range: (f32, f32),
 }
-
-impl Drop for Ear { fn drop(&mut self) { unsafe { beats_free(self.beats) } } }
 
 fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
@@ -112,17 +169,16 @@ fn mean(q: &VecDeque<f32>) -> f32 { q.iter().sum::<f32>() / q.len().max(1) as f3
 
 impl Ear {
     pub fn new() -> Self {
-        let mut ear = Ear { beats: unsafe { beats_new(HZ as f64) }, due: VecDeque::new(), fed: 0., dt: HOP as f32 / HZ, buf: vec![0.; WIN - HOP], prev: vec![0.; WIN / 2], now: 0., lows: VecDeque::new(), highs: VecDeque::new(),
-            top_low: 1e-3, quiet: 9., last_beat: -9., last_sure: -9., last_snap: -9., period: 0.5, held: 0., range: (0., 0.) };
-        ear.range(RANGE);
-        ear
+        Ear { free: Track::new(RANGE, 0.), told: None, trust: false, fed: 0., loud: VecDeque::new(), dt: HOP as f32 / HZ, buf: vec![0.; WIN - HOP], prev: vec![0.; WIN / 2], now: 0., lows: VecDeque::new(), highs: VecDeque::new(),
+            top_low: 1e-3, quiet: 9., last_beat: -9., last_sure: -9., last_snap: -9., period: 0.5, held: 0., range: RANGE }
     }
-    // Between how many beats a minute to look. Does nothing if it is so already.
+    // Between how many beats a minute the song is said to be. That may be wrong, so the
+    // one that looks everywhere goes on beside it, and is gone by when it is the steadier.
     pub fn range(&mut self, r: (f32, f32)) {
         if r == self.range { return; }
         self.range = r;
-        self.due.clear();
-        unsafe { beats_range(self.beats, r.0 as f64, r.1 as f64) }
+        self.told = if r == RANGE { None } else { Some(Track::new(r, self.fed)) };
+        self.trust = false;
     }
     // One answer for every HOP samples that have come in.
     pub fn hear(&mut self, s: &[f32]) -> Vec<Heard> {
@@ -134,10 +190,12 @@ impl Ear {
     fn step(&mut self) -> Heard {
         self.now += self.dt;
         self.fed += HOP as f64 / HZ as f64;
-        unsafe {
-            beats_feed(self.beats, self.buf[WIN - HOP..].as_ptr(), HOP);
-            let (mut time, mut period, mut sure) = (0., 0., 0);
-            while beats_next(self.beats, &mut time, &mut period, &mut sure) != 0 { if sure != 0 { self.due.push_back((time, period as f32)); } }
+        let (new, until) = (&self.buf[WIN - HOP..WIN], self.fed + self.dt as f64 / 2.);
+        let mut due = self.free.hear(new, until);
+        if let Some(told) = &mut self.told {
+            let its = told.hear(new, until);
+            self.trust = told.holds(&self.free, self.fed, self.trust);
+            if self.trust { due = its; }
         }
         let (mut re, mut im) = (vec![0.; WIN], vec![0.; WIN]);
         let mut power = 0.;
@@ -165,14 +223,16 @@ impl Ear {
         let n = (1.5 / self.dt) as usize;
         let kick = up_low > 1.7 * mean(&self.lows) + 0.5 && up_low > *self.lows.back().unwrap_or(&0.);
         let snap = up_high > 1.8 * mean(&self.highs) + 0.12 && self.now - self.last_snap > 0.09;
+        push(&mut self.loud, (up_low / (mean(&self.lows) + 0.3)).min(6.) + (up_high / (mean(&self.highs) + 0.1)).min(6.), 7);
+        let most = self.loud.iter().cloned().fold(0., f32::max);
+        for t in std::iter::once(&mut self.free).chain(&mut self.told) { t.weigh(self.fed, self.dt as f64, most); }
         push(&mut self.lows, up_low, n);
         push(&mut self.highs, up_high, n);
         if snap { self.last_snap = self.now; }
 
         let silent = self.quiet > 0.4;
         let mut beat = false;
-        while self.due.front().is_some_and(|d| d.0 <= self.fed + self.dt as f64 / 2.) {
-            let (_, period) = self.due.pop_front().unwrap();
+        if let Some(period) = due {
             if period > 0.2 { self.period = period; }
             self.last_sure = self.now;
             beat = self.now - self.last_beat > 0.15;
@@ -259,6 +319,38 @@ pub mod tests {
             let n = ear.hear(b).iter().skip((6. * HZ) as usize / HOP).filter(|h| h.beat).count() as f32;
             assert!((n - bpm / 6.).abs() <= 2., "{n} beats in 10 s at {bpm}");
         }
+    }
+    #[test]
+    fn does_not_go_by_a_tempo_that_is_not_there() {
+        for (bpm, said) in [(128., 100.), (150., 107.), (110., 165.), (174., 131.)] {
+            let (mut ear, v) = (Ear::new(), song(bpm, 24., true));
+            ear.range((said * 0.94, said * 1.06));
+            let beats: Vec<f32> = ear.hear(&v).iter().enumerate().filter(|(_, h)| h.beat).map(|(i, _)| (i + 1) as f32 * HOP as f32 / HZ + 0.011).filter(|t| *t > 12.).collect();
+            let step = 60. / bpm;
+            let off = beats.iter().filter(|t| ((*t + step / 2.) % step - step / 2.).abs() > 0.07).count();
+            let t = ear.told.as_ref().unwrap();
+            println!("{bpm} said {said}: trust {} told {:.2?} hit {:.2} free {:.2?} hit {:.2}, {off} of {} off", ear.trust, t.even(ear.fed), t.hit(), ear.free.even(ear.fed), ear.free.hit(), beats.len());
+            assert!(!ear.trust && off <= 1 && beats.len() >= 15, "{bpm} said to be {said}: {off} of {} off", beats.len());
+        }
+    }
+    // KEYS_RAW as below. How long it goes by what it is told, for what it may be told.
+    #[test]
+    #[ignore]
+    fn doubt() {
+        let sound: Vec<f32> = std::fs::read(std::env::var("KEYS_RAW").unwrap()).unwrap().chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let bpm: f32 = std::env::var("KEYS_BPM").unwrap().parse().unwrap();
+        let mut ear = Ear::new();
+        ear.range((bpm * 0.94, bpm * 1.06));
+        let (mut trust, mut n, mut line, mut at) = (0, 0, String::new(), vec![]);
+        for (i, s) in sound.chunks(HOP).enumerate() {
+            for h in ear.hear(s) { if h.beat { at.push(ear.now); } }
+            if ear.now > 6. { n += 1; trust += ear.trust as i32; }
+            if i % 281 == 280 { let t = ear.told.as_ref().unwrap(); line += &format!("{}{:.2}/{:.2} {:.1}/{:.1} {:.2}, ", if ear.trust { "*" } else { "" }, t.even(ear.fed).1, ear.free.even(ear.fed).1, t.hit(), ear.free.hit(), ear.free.even(ear.fed).0 / t.even(ear.fed).0); }
+        }
+        let mut gaps: Vec<f32> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_by(f32::total_cmp);
+        let mid = gaps[gaps.len() / 2];
+        println!("{bpm}: told {:.0}% of the time, mostly {:.0} a minute, {:.0}% even | {line}", 100. * trust as f32 / n as f32, 60. / mid, 100. * gaps.iter().filter(|g| (*g / mid - 1.).abs() < 0.12).count() as f32 / gaps.len() as f32);
     }
     // KEYS_RAW as below. KEYS_BPM: what it is said to be.
     #[test]
