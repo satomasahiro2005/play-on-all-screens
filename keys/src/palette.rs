@@ -1,13 +1,13 @@
 // The colours of a cover, as lights can show them.
 //
-// Far colours side by side look like a flag, so what is on at one time is a family:
-// one hue of the cover, what the cover has close to it, and a paler one of the same.
-// A cover with hues far from each other gives more than one family, and they take
-// turns (show.rs). None is taken all the way to a pure colour: a pale cover stays
-// paler than a loud one.
+// Pure colours far from each other side by side look like a flag, and only close ones
+// are dull. So what is on at one time is a family: one hue of the cover on every other
+// place, and between them two more that the cover has, softened and leaning a little
+// towards the first (beside). A cover with more than one large hue gives more than one
+// family, and they take turns (show.rs). A pale cover stays paler than a loud one.
 //
-// With each goes one far colour, however little the cover has of it, for a few lights
-// at a time.
+// With each goes the colour that stands out most, however little the cover has of it,
+// for a few lights at a time.
 use crate::tone::{inside, lab, rgb};
 use std::f32::consts::TAU;
 
@@ -35,6 +35,12 @@ impl Tone {
     }
     fn turned(self, by: f32) -> Self { Tone { h: self.h + by.to_radians(), ..self } }
     fn paler(self, k: f32) -> Self { Tone { l: (self.l + 0.08).min(0.85), full: self.full * k, ..self } }
+    // As it goes next to that one: the farther, the softer.
+    fn beside(self, first: Tone) -> Self {
+        let d = apart(self.h, first.h);
+        let far = ((d.abs() - 40.) / 60.).clamp(0., 1.);
+        Tone { l: self.l + (first.l.max(0.65) - self.l) * 0.5 * far, full: self.full.min(0.92 - 0.17 * far), ..self.turned(d.signum() * (d.abs() * 0.2).min(16.)) }
+    }
     // Then up until one of the three is full on.
     fn light(self) -> Color {
         let c = most(self.l, self.h) * self.full;
@@ -85,17 +91,27 @@ pub fn of(pixels: &[u8]) -> Vec<Family> {
         if heads.iter().all(|h| apart(h.h, t.h).abs() > 60.) { heads.push(*t); }
     }
     heads.iter().map(|t| {
-        // What the cover has beside it, or a step towards the side where it has more.
-        let beside = hues.iter().filter(|h| h.0 > first * 0.05).map(|h| h.1).find(|o| (15. ..=60.).contains(&apart(t.h, o.h).abs())).unwrap_or_else(|| {
+        // The two next to it: what there is most of and is another colour to the eye.
+        let mut own: Vec<Tone> = vec![];
+        let mut rest: Vec<&(f32, Tone)> = hues.iter().filter(|h| h.0 > first * 0.03 && apart(t.h, h.1.h).abs() > 28.).collect();
+        rest.sort_by(|a, b| (b.0.sqrt() * b.1.full.powi(2)).total_cmp(&(a.0.sqrt() * a.1.full.powi(2))));
+        for (_, o) in rest { if own.len() < 2 && own.iter().all(|x| apart(x.h, o.h).abs() > 28.) { own.push(*o); } }
+        if own.is_empty() {
+            // One colour only: a step towards the side where there is more.
             let i = ((t.h / TAU).rem_euclid(1.) * BINS as f32) as usize % BINS;
             let side = |by: usize| (3..=10).map(|k| bins[(i + BINS + by * k) % BINS][0]).sum::<f32>();
-            t.turned(if side(1) > side(BINS - 1) { 24. } else { -24. })
-        });
+            own.push(t.turned(if side(1) > side(BINS - 1) { 32. } else { -32. }));
+        }
+        if own.len() == 1 { own.push(t.paler(0.72)); }
+        // The first gives way a little too when one of them is far.
+        let far = own.iter().map(|o| apart(t.h, o.h).abs()).fold(0., f32::max);
+        let soft = Tone { full: t.full.min(0.92 - 0.12 * ((far - 60.) / 40.).clamp(0., 1.)), ..*t };
+        let own = [soft, own[0].beside(*t), soft, own[1].beside(*t)].map(Tone::light);
         // Of the far ones the one that stands out: skin and paper are colours too, but
         // not what one remembers of a cover.
         let far = hues.iter().filter(|h| apart(t.h, h.1.h).abs() > 60.)
             .max_by(|a, b| (a.0.sqrt() * a.1.full.powi(3)).total_cmp(&(b.0.sqrt() * b.1.full.powi(3)))).map_or(t.paler(0.72), |h| h.1);
-        Family { own: [*t, beside, *t, t.paler(0.72)].map(Tone::light), far: far.light() }
+        Family { own, far: far.light() }
     }).collect()
 }
 
@@ -105,18 +121,29 @@ mod tests {
     fn cover(f: impl Fn(usize) -> [u8; 3]) -> Vec<Family> { of(&(0..4096).flat_map(|i| { let [r, g, b] = f(i); [b, g, r, 255] }).collect::<Vec<u8>>()) }
     fn hue(c: &Color) -> f32 { let v = lab(c); v[2].atan2(v[1]) }
     #[test]
-    fn far_colours_are_never_on_together() {
-        let blue_and_orange = cover(|i| match i % 8 { 0..=2 => [40, 70, 200], 3..=4 => [230, 130, 30], _ => [240, 240, 240] });
-        assert_eq!(blue_and_orange.len(), 2);
-        for p in [blue_and_orange, cover(|i| [(i * 7 % 256) as u8, (i * 31 % 256) as u8, (i * 101 % 256) as u8]), cover(|i| if i % 2 == 0 { [255, 0, 0] } else { [0, 160, 0] })] {
-            for f in p { for c in &f.own { assert!(apart(hue(&f.own[0]), hue(c)).abs() < 70., "{f:?}"); } }
+    fn far_colours_are_never_next_to_each_other() {
+        for p in [cover(|i| match i % 8 { 0..=2 => [40, 70, 200], 3..=4 => [230, 130, 30], _ => [240, 240, 240] }), cover(|i| [[255, 0, 0], [0, 160, 0], [0, 0, 255]][i % 3])] {
+            assert!(p.len() > 1);
+            // The first is on both sides of each of the others.
+            for f in p { assert!(f.own[0] == f.own[2] && f.own[1] != f.own[0] && f.own[3] != f.own[0], "{f:?}"); }
         }
+    }
+    #[test]
+    fn far_colours_are_softer_than_alone() {
+        let least = |c: &Color| c.iter().cloned().fold(1., f32::min);
+        let alone = cover(|_| [40, 70, 200])[0].own[0];
+        let both = cover(|i| if i % 3 < 2 { [40, 70, 200] } else { [230, 130, 30] })[0].own[0];
+        assert!(least(&both) > 1.2 * least(&alone), "{both:?} {alone:?}");
+        let tone = |h: f32| Tone { l: 0.65, h: h.to_radians(), full: 0.92 };
+        let (near, far) = (tone(30.).beside(tone(0.)), tone(125.).beside(tone(0.)));
+        assert!(near.full == 0.92 && far.full < 0.77, "{} {}", near.full, far.full);
+        assert!((near.h.to_degrees() - 24.).abs() < 0.1 && (far.h.to_degrees() - 109.).abs() < 0.1, "{} {}", near.h.to_degrees(), far.h.to_degrees());
     }
     #[test]
     fn a_little_of_a_far_colour_is_found() {
         // Blue all over and two in a hundred of orange.
         let p = cover(|i| if i % 50 == 0 { [250, 130, 20] } else { [50, 80, 190] });
-        assert!(p.len() == 1 && p[0].far[0] == 1. && p[0].far[2] < 0.2 && p[0].own.iter().all(|c| c[2] == 1.), "{p:?}");
+        assert!(p.len() == 1 && p[0].far[0] == 1. && p[0].far[2] < 0.2 && p[0].own[0][2] == 1., "{p:?}");
     }
     #[test]
     fn pale_stays_paler() {
