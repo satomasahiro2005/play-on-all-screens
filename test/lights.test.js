@@ -4,7 +4,7 @@ const assert = require("node:assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { Lights, clip } = require("../host/lights.js");
+const { Lights, clip, pace } = require("../host/lights.js");
 
 // Stands in for keys.exe: writes down when it starts and when it has finished
 // putting the lights back, which takes a while.
@@ -43,6 +43,23 @@ test("there and back before it has gone starts it again", async () => {
   l.want("");
   await wait(500);
   assert.deepStrictEqual(lines(), ["start film", "end film 0", "start film", "end film 0"]);
+});
+
+test("the tempo goes to the one that runs and to the next", async () => {
+  const l = make();
+  l.beat([184, 208]);
+  l.want("music");
+  await wait(400);
+  l.beat(null);
+  l.want("");
+  await wait(600);
+  assert.deepStrictEqual(lines(), ["start - music", "end - music 32"]);
+});
+
+test("a tempo is two numbers the tracker has room for, or none", () => {
+  const of = (r) => [0, 4, 8, 12].map((i) => pace(r).readUInt32LE(i));
+  assert.deepStrictEqual(of([184.2, 208]), [0, 184200, 208000, 0]);
+  for (const r of [null, 7, "ab", [1, 2], [208, 184], [100, 1e9], [NaN, 100], ["x", {}], [100, 120, 140]]) assert.deepStrictEqual(of(r), [0, 0, 0, 0]);
 });
 
 test("a clip says how much there is of it", () => {

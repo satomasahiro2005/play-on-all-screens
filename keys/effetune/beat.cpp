@@ -28,11 +28,12 @@ Beats *beats_new(double rate) {
   b->rate = rate;
   b->engine.sink.context = b.get();
   b->engine.sink.forward = &Beats::forward;
-  b->engine.setRange(80.0, 240.0); // beats a minute; slower songs are counted double
   b->engine.prepare(static_cast<std::uint32_t>(rate), rate);
   return b.release();
 }
 void beats_free(Beats *b) { delete b; }
+// Beats a minute, from and to. It begins again if they are not what they were.
+void beats_range(Beats *b, double low, double high) { b->engine.setRange(low, high); }
 void beats_feed(Beats *b, const float *x, std::size_t n) {
   for (std::size_t i = 0; i < n; ++i)
     b->engine.sample(x[i], static_cast<double>(++b->samples) / b->rate);

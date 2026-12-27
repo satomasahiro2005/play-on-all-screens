@@ -398,6 +398,7 @@ function heard(b) {
     const c = clip(128, 128, 0, Buffer.from(b.cover, "base64"));
     if (c) lights.show(c);
   }
+  if (b.tempo !== undefined) lights.beat(b.tempo);
   // An extension cannot open the file in Spotify's page, so it is done here.
   if (ffmpeg && /^https:\/\/canvaz\.scdn\.co\/[\w\/.-]+$/.test(b.film)) {
     const mine = spotify.song;

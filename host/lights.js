@@ -20,6 +20,15 @@ function clip(w, h, fps, data) {
   return Buffer.concat([head, data.subarray(0, n * w * h * 4)]);
 }
 
+// The tempo of a song as keys.exe takes it: between so many beats a minute, or
+// wherever it likes.
+function pace(range) {
+  const ok = Array.isArray(range) && range.length === 2 && range.every((v) => v >= 40 && v <= 240) && range[0] < range[1];
+  const word = Buffer.alloc(16);
+  if (ok) range.forEach((v, i) => word.writeUInt32LE(Math.round(v * 1000), 4 + i * 4));
+  return word;
+}
+
 // The film of a song. It is seven seconds or so, upright.
 function film(ffmpeg, url) {
   return new Promise((resolve, reject) => {
@@ -31,7 +40,7 @@ function film(ffmpeg, url) {
 class Lights {
   // opts: { log, dry, title } - title is that of mpv's window
   constructor(opts) {
-    Object.assign(this, { here: fs.existsSync(EXE), exe: EXE, before: [], source: "", child: null, leaving: false, picture: null }, opts);
+    Object.assign(this, { here: fs.existsSync(EXE), exe: EXE, before: [], source: "", child: null, leaving: false, picture: null, tempo: null }, opts);
   }
 
   // "mpv", "music", or "" for neither
@@ -64,7 +73,7 @@ class Lights {
     k.stderr.on("data", (d) => this.log("KEYS", String(d).trim()));
     k.on("error", (e) => { this.log("KEYS-FAIL", String(e)); gone(); });
     k.on("exit", gone);
-    if (music && this.picture) k.stdin.write(this.picture);
+    if (music) for (const w of [this.tempo, this.picture]) if (w) k.stdin.write(w);
   }
 
   show(picture) {
@@ -73,6 +82,11 @@ class Lights {
     if (!this.child) this.start();   // it had nothing to light up the last time
     else if (!this.leaving) this.child.stdin.write(picture);
   }
+
+  beat(range) {
+    this.tempo = pace(range);
+    if (this.source === "music" && this.child && !this.leaving) this.child.stdin.write(this.tempo);
+  }
 }
 
-module.exports = { Lights, clip, film };
+module.exports = { Lights, clip, film, pace };

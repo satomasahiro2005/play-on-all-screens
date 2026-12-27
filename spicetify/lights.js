@@ -44,12 +44,30 @@
     } catch (e) { return ""; }
   }
 
+  // Between how many beats a minute the song is, by Spotify's own analysis of it, or
+  // null. A slow one is counted double.
+  async function tempo(item) {
+    if (!/^spotify:track:/.test((item && item.uri) || "") || !Spicetify.getAudioData) return null;
+    try {
+      const a = await Promise.race([Spicetify.getAudioData(item.uri), new Promise((_, no) => setTimeout(no, 8000))]);
+      const all = a.beats.map((b) => 60 / b.duration).filter((v) => v > 20 && v < 400).sort((x, y) => x - y);
+      if (all.length < 16) return null;
+      const at = (k) => all[Math.floor(k * (all.length - 1))];
+      let by = 1;
+      while (at(0.5) * by < 80) by *= 2;
+      while (at(0.5) * by > 240) by /= 2;
+      const [low, high] = [at(0.05) * by * 0.94, at(0.95) * by * 1.06].map((v) => Math.min(240, Math.max(40, v)));
+      return high < low * 1.8 ? [low, high] : null;
+    } catch (e) { return null; }
+  }
+
   // The cover at once, the film when there turns out to be one.
   async function song() {
     if (!line) return;
     const mine = ++turn, item = Player.data && Player.data.item;
     if (!item) return;
     const later = film(item);
+    tempo(item).then((r) => { if (mine === turn) say({ tempo: r }); });
     const c = await cover(item);
     if (mine !== turn) return;
     await say({ playing: Player.isPlaying(), cover: c });

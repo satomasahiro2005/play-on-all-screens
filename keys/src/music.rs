@@ -1,11 +1,13 @@
 // What Spotify is playing: its cover, or the short film some songs have instead.
 // Comes in through stdin, a clip at a time: width, height, how many pictures and
 // how many of them to a thousand seconds, four bytes each, then the pictures (red,
-// green, blue and one that is not used). A cover is a clip of one.
+// green, blue and one that is not used). A cover is a clip of one. With a width of 0
+// it is no clip but the tempo of the song: from and to, in beats to a thousand
+// minutes, and a 0. The tracker alone may take 196 for 98 or 131.
 //
 // A film is shown as it is, brighter and darker with the beat. Of a cover only the
 // colours are taken, and the lights make their own show of them (show.rs).
-use crate::{average, centres, front, palette, show::Show, tone::Tone, Board, Spot, View, R};
+use crate::{average, centres, ear::RANGE, front, palette, show::Show, tone::Tone, Board, Spot, View, R};
 use std::io::Read;
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,11 +17,22 @@ const SEAM: f32 = 0.4;  // from the end of a film to its beginning
 
 pub struct Clip { w: usize, h: usize, n: usize, fps: f32, data: Vec<u8> }
 
-impl Clip {
+pub enum Word { Clip(Clip), Tempo((f32, f32)) }
+
+impl Word {
     pub fn read(from: &mut impl Read) -> R<Self> {
         let mut head = [0u8; 16];
         from.read_exact(&mut head)?;
-        let [w, h, n, fps] = [0, 4, 8, 12].map(|i| u32::from_le_bytes(head[i..i + 4].try_into().unwrap()) as usize);
+        let head = [0, 4, 8, 12].map(|i| u32::from_le_bytes(head[i..i + 4].try_into().unwrap()) as usize);
+        if head[0] > 0 { return Clip::read(head, from).map(Word::Clip); }
+        // The tracker has room for 40 to 240 and no more.
+        let (a, b) = ((head[1] as f32 / 1000.).max(40.), (head[2] as f32 / 1000.).min(240.));
+        Ok(Word::Tempo(if b >= a * 1.05 { (a, b) } else { RANGE }))
+    }
+}
+
+impl Clip {
+    fn read([w, h, n, fps]: [usize; 4], from: &mut impl Read) -> R<Self> {
         if !(1..=256).contains(&w) || !(1..=256).contains(&h) || !(1..=900).contains(&n) { return Err("not a clip".into()); }
         let mut data = vec![0; w * h * 4 * n];
         from.read_exact(&mut data)?;
@@ -92,7 +105,7 @@ pub unsafe fn run(test: bool) -> R<()> {
     let q = quit.clone();
     std::thread::spawn(move || {
         let mut from = std::io::stdin().lock();
-        while let Ok(c) = Clip::read(&mut from) { if tx.send(c).is_err() { break; } }
+        while let Ok(c) = Word::read(&mut from) { if tx.send(c).is_err() { break; } }
         q.store(true, Ordering::Relaxed);
     });
     let strip = if test { None } else { front::Front::open() };
@@ -111,9 +124,14 @@ pub unsafe fn run(test: bool) -> R<()> {
     while !quit.load(Ordering::Relaxed) {
         let turn = Instant::now();
         let t = start.elapsed().as_secs_f32();
-        while let Ok(c) = rx.try_recv() {
-            if let Ok(mut s) = show.lock() { s.cover(c.colors()); }
-            stage.put(c, t);
+        while let Ok(w) = rx.try_recv() {
+            match w {
+                Word::Tempo(r) => if let Ok(mut s) = show.lock() { s.tempo = r; },
+                Word::Clip(c) => {
+                    if let Ok(mut s) = show.lock() { s.cover(c.colors()); }
+                    stage.put(c, t);
+                }
+            }
         }
         board.tick();
         if let Some((v, rim)) = stage.look(t) {
@@ -122,7 +140,7 @@ pub unsafe fn run(test: bool) -> R<()> {
             board.show(&v);
             n += 1;
             if test && said.elapsed() > Duration::from_secs(1) {
-                println!("{:.0}/s first keys {:.2?} mean {:.2}", n as f32 / said.elapsed().as_secs_f32(), &v[..6], v.iter().sum::<f32>() / v.len() as f32);
+                println!("{:.0} bpm, {:.0}/s first keys {:.2?} mean {:.2}", show.lock().map_or(0., |s| s.bpm()), n as f32 / said.elapsed().as_secs_f32(), &v[..6], v.iter().sum::<f32>() / v.len() as f32);
                 (n, said) = (0, Instant::now());
             }
         }
@@ -139,8 +157,9 @@ mod tests {
     fn clip(w: u32, h: u32, n: u32, f: impl Fn(u32, u32, u32) -> [u8; 3]) -> Clip {
         let mut d: Vec<u8> = [w, h, n, 30000].iter().flat_map(|v| v.to_le_bytes()).collect();
         for i in 0..n { for y in 0..h { for x in 0..w { d.extend(f(i, x, y)); d.push(255); } } }
-        Clip::read(&mut &d[..]).unwrap()
+        read(&d)
     }
+    fn read(d: &[u8]) -> Clip { match Word::read(&mut &d[..]) { Ok(Word::Clip(c)) => c, _ => panic!("not a clip") } }
     #[test]
     fn colours_come_through_in_order() {
         let mut s = Stage::new();
@@ -173,8 +192,18 @@ mod tests {
     }
     #[test]
     fn rejects_what_is_not_a_clip() {
-        assert!(Clip::read(&mut &[255u8; 64][..]).is_err());
-        assert!(Clip::read(&mut &[1u8, 0, 0][..]).is_err());
+        assert!(Word::read(&mut &[255u8; 64][..]).is_err());
+        assert!(Word::read(&mut &[1u8, 0, 0][..]).is_err());
+    }
+    #[test]
+    fn a_tempo_stays_where_the_tracker_has_room() {
+        let of = |a: u32, b: u32| {
+            let d: Vec<u8> = [0, a, b, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            match Word::read(&mut &d[..]) { Ok(Word::Tempo(r)) => r, _ => panic!() }
+        };
+        assert_eq!(of(184000, 208000), (184., 208.));
+        assert_eq!(of(1000, 999000), (40., 240.));
+        for (a, b) in [(0, 0), (200000, 100000), (239000, 900000), (u32::MAX, u32::MAX)] { assert_eq!(of(a, b), RANGE); }
     }
     // KEYS_CLIP: a clip as it comes in. KEYS_RAW: mono floats at 48000. KEYS_PIC: where
     // to put 30 pictures a second of the lights, 640 by 300, r g b.
@@ -184,7 +213,7 @@ mod tests {
         let get = |k: &str| std::env::var(k).unwrap();
         let sound: Vec<f32> = std::fs::read(get("KEYS_RAW")).unwrap().chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
         let (mut ear, mut show, mut stage) = (Ear::new(), Show::hard(), Stage::new());
-        let c = Clip::read(&mut &std::fs::read(get("KEYS_CLIP")).unwrap()[..]).unwrap();
+        let c = read(&std::fs::read(get("KEYS_CLIP")).unwrap());
         show.cover(c.colors());
         stage.put(c, 0.);
         let (keys, dt, mut out, mut done) = (centres(), HOP as f32 / HZ, vec![], 0);

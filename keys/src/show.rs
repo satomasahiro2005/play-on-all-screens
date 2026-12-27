@@ -57,12 +57,14 @@ pub struct Show {
     flares: Vec<(usize, f32)>, sparks: Vec<(usize, f32)>, seed: u32,
     colors: Vec<Family>, line: Vec<Color>, paint: f32, clock: f32, family: usize, before: usize, turned: f32,
     hard: bool, // the whole strip jumps on the beat, not only what runs
+    pub tempo: (f32, f32), // between how many beats a minute to listen for
 }
 
 impl Show {
     pub fn new() -> Self {
-        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], line: vec![], paint: 0., clock: 0., family: 0, before: 0, turned: 9., hard: false }
+        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], line: vec![], paint: 0., clock: 0., family: 0, before: 0, turned: 9., hard: false, tempo: crate::ear::RANGE }
     }
+    pub fn bpm(&self) -> f32 { 60. / self.period }
     pub fn hard() -> Self { Show { hard: true, ..Self::new() } }
     // The colours to use instead of those of the picture, or none.
     pub fn cover(&mut self, c: Cover) { (self.colors, self.line) = (c.families, c.line); }

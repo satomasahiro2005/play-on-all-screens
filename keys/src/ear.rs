@@ -6,6 +6,8 @@ use std::f32::consts::TAU;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
+// Beats a minute. Slower songs are counted double.
+pub const RANGE: (f32, f32) = (80., 240.);
 const WIN: usize = 1024;
 pub const HOP: usize = 512;
 pub const HZ: f32 = 48000.;
@@ -15,6 +17,7 @@ struct Beats { _p: [u8; 0] }
 extern "C" {
     fn beats_new(rate: f64) -> *mut Beats;
     fn beats_free(b: *mut Beats);
+    fn beats_range(b: *mut Beats, low: f64, high: f64);
     fn beats_feed(b: *mut Beats, x: *const f32, n: usize);
     fn beats_next(b: *mut Beats, time: *mut f64, period: *mut f64, sure: *mut i32) -> i32;
 }
@@ -75,7 +78,7 @@ pub struct Ear {
     dt: f32, buf: Vec<f32>, prev: Vec<f32>, now: f32,
     lows: VecDeque<f32>, highs: VecDeque<f32>,
     top_low: f32, quiet: f32,
-    last_beat: f32, last_sure: f32, last_snap: f32, period: f32, held: f32,
+    last_beat: f32, last_sure: f32, last_snap: f32, period: f32, held: f32, range: (f32, f32),
 }
 
 impl Drop for Ear { fn drop(&mut self) { unsafe { beats_free(self.beats) } } }
@@ -109,8 +112,17 @@ fn mean(q: &VecDeque<f32>) -> f32 { q.iter().sum::<f32>() / q.len().max(1) as f3
 
 impl Ear {
     pub fn new() -> Self {
-        Ear { beats: unsafe { beats_new(HZ as f64) }, due: VecDeque::new(), fed: 0., dt: HOP as f32 / HZ, buf: vec![0.; WIN - HOP], prev: vec![0.; WIN / 2], now: 0., lows: VecDeque::new(), highs: VecDeque::new(),
-            top_low: 1e-3, quiet: 9., last_beat: -9., last_sure: -9., last_snap: -9., period: 0.5, held: 0. }
+        let mut ear = Ear { beats: unsafe { beats_new(HZ as f64) }, due: VecDeque::new(), fed: 0., dt: HOP as f32 / HZ, buf: vec![0.; WIN - HOP], prev: vec![0.; WIN / 2], now: 0., lows: VecDeque::new(), highs: VecDeque::new(),
+            top_low: 1e-3, quiet: 9., last_beat: -9., last_sure: -9., last_snap: -9., period: 0.5, held: 0., range: (0., 0.) };
+        ear.range(RANGE);
+        ear
+    }
+    // Between how many beats a minute to look. Does nothing if it is so already.
+    pub fn range(&mut self, r: (f32, f32)) {
+        if r == self.range { return; }
+        self.range = r;
+        self.due.clear();
+        unsafe { beats_range(self.beats, r.0 as f64, r.1 as f64) }
     }
     // One answer for every HOP samples that have come in.
     pub fn hear(&mut self, s: &[f32]) -> Vec<Heard> {
@@ -234,6 +246,34 @@ pub mod tests {
             }
             println!("{n} steps, {snaps} snaps, period {:.3} ({:.0} bpm) last {last:?}", ear.period, 60. / ear.period);
             println!("gaps {:?}", beats.windows(2).map(|w| ((w[1] - w[0]) * 1000.).round() as i32).collect::<Vec<_>>());
+        }
+    }
+    // Told the tempo in the middle of a song, it goes over to that.
+    #[test]
+    fn goes_by_the_tempo_it_is_told() {
+        for bpm in [174., 196., 210.] {
+            let (mut ear, v) = (Ear::new(), song(bpm, 24., true));
+            let (a, b) = v.split_at((8. * HZ) as usize);
+            ear.hear(a);
+            ear.range((bpm * 0.94, bpm * 1.06));
+            let n = ear.hear(b).iter().skip((6. * HZ) as usize / HOP).filter(|h| h.beat).count() as f32;
+            assert!((n - bpm / 6.).abs() <= 2., "{n} beats in 10 s at {bpm}");
+        }
+    }
+    // KEYS_RAW as below. KEYS_BPM: what it is said to be.
+    #[test]
+    #[ignore]
+    fn told() {
+        let sound: Vec<f32> = std::fs::read(std::env::var("KEYS_RAW").unwrap()).unwrap().chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let bpm: f32 = std::env::var("KEYS_BPM").unwrap().parse().unwrap();
+        for r in [(40., 240.), RANGE, (bpm * 0.94, bpm * 1.06), (bpm * 0.97, bpm * 1.03)] {
+            let mut ear = Ear::new();
+            ear.range(r);
+            let mut at = vec![];
+            for (i, h) in ear.hear(&sound).iter().enumerate() { if h.beat { at.push(i as f32 * HOP as f32 / HZ); } }
+            let gaps: Vec<i32> = at.windows(2).map(|w| ((w[1] - w[0]) * 1000.).round() as i32).collect();
+            let near = gaps.iter().filter(|g| (**g as f32 * bpm / 60000. - 1.).abs() < 0.12).count();
+            println!("{r:.0?}: {} beats, {near} of {} gaps as said, first {:.2} s\n  {gaps:?}", at.len(), gaps.len(), at[0]);
         }
     }
     // KEYS_RAW: mono floats at 48000. Records them if the file is not there.

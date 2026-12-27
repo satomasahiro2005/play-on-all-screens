@@ -69,6 +69,7 @@ pub unsafe fn party(mut f: Option<Front>, film: &Mutex<Vec<f32>>, show: &Mutex<S
             let film = film.lock().map(|f| f.clone()).unwrap_or_default();
             let lights = {
                 let mut show = show.lock().map_err(|_| "show")?;
+                ear.range(show.tempo);
                 for h in &all { show.hear(h, step, &film); }
                 show.draw(&film)
             };
