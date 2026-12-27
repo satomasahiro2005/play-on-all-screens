@@ -8,12 +8,16 @@
 //
 // With each goes the colour that stands out most, however little the cover has of it,
 // for a few lights at a time.
+//
+// Lights in one line show less: only the colours the cover has a lot of (line).
 use crate::tone::{inside, lab, rgb};
 use std::f32::consts::TAU;
 
 pub type Color = [f32; 3];
 #[derive(Clone, Copy, Debug)]
 pub struct Family { pub own: [Color; 4], pub far: Color }
+#[derive(Clone, Default, Debug)]
+pub struct Cover { pub families: Vec<Family>, pub line: Vec<Color> }
 const BINS: usize = 72;
 const STEP: f32 = 360. / BINS as f32;
 
@@ -54,7 +58,7 @@ impl Tone {
 fn apart(a: f32, b: f32) -> f32 { ((b - a).to_degrees() + 180.).rem_euclid(360.) - 180. }
 
 // pixels: blue, green, red and one that is not used.
-pub fn of(pixels: &[u8]) -> Vec<Family> {
+pub fn of(pixels: &[u8]) -> Cover {
     let lin: Vec<f32> = (0..256).map(|b| (b as f32 / 255.).powf(2.2)).collect();
     let all: Vec<[f32; 3]> = pixels.chunks(4).map(|p| lab(&[lin[p[2] as usize], lin[p[1] as usize], lin[p[0] as usize]])).collect();
     // How much there is of every hue, strong colours counting for more.
@@ -80,17 +84,24 @@ pub fn of(pixels: &[u8]) -> Vec<Family> {
         // Next to grey. The tinge it has, if it has any, or white.
         let [l, a, b] = mean;
         if a.hypot(b) < 0.006 { let own = [[1., 0.88, 0.74], [1., 0.80, 0.60], [1., 0.88, 0.74], [1., 0.95, 0.88]];
-            return vec![Family { own, far: own[1] }];
+            return Cover { families: vec![Family { own, far: own[1] }], line: own[..2].to_vec() };
         }
         let t = Tone::of(l, a, b);
-        return vec![Family { own: [t, t.turned(18.), t, t.paler(0.5)].map(Tone::light), far: t.turned(18.).light() }];
+        let own = [t, t.turned(18.), t, t.paler(0.5)].map(Tone::light);
+        return Cover { families: vec![Family { own, far: own[1] }], line: own[..2].to_vec() };
     };
     let mut heads: Vec<Tone> = vec![];
     for (w, t) in &hues {
         if heads.len() == 3 || *w < first * 0.2 { break; }
         if heads.iter().all(|h| apart(h.h, t.h).abs() > 60.) { heads.push(*t); }
     }
-    heads.iter().map(|t| {
+    let mut line = vec![hues[0].1];
+    for (w, t) in &hues {
+        if line.len() < 3 && *w > first * 0.3 && line.iter().all(|o| apart(o.h, t.h).abs() > 20.) { line.push(t.beside(hues[0].1)); }
+    }
+    if line.len() == 1 { line.push(line[0].paler(0.72)); }
+    let line = line.into_iter().map(Tone::light).collect();
+    let families = heads.iter().map(|t| {
         // The two next to it: what there is most of and is another colour to the eye.
         let mut own: Vec<Tone> = vec![];
         let mut rest: Vec<&(f32, Tone)> = hues.iter().filter(|h| h.0 > first * 0.03 && apart(t.h, h.1.h).abs() > 28.).collect();
@@ -112,13 +123,23 @@ pub fn of(pixels: &[u8]) -> Vec<Family> {
         let far = hues.iter().filter(|h| apart(t.h, h.1.h).abs() > 60.)
             .max_by(|a, b| (a.0.sqrt() * a.1.full.powi(3)).total_cmp(&(b.0.sqrt() * b.1.full.powi(3)))).map_or(t.paler(0.72), |h| h.1);
         Family { own, far: far.light() }
-    }).collect()
+    }).collect();
+    Cover { families, line }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn cover(f: impl Fn(usize) -> [u8; 3]) -> Vec<Family> { of(&(0..4096).flat_map(|i| { let [r, g, b] = f(i); [b, g, r, 255] }).collect::<Vec<u8>>()) }
+    fn all(f: impl Fn(usize) -> [u8; 3]) -> Cover { of(&(0..4096).flat_map(|i| { let [r, g, b] = f(i); [b, g, r, 255] }).collect::<Vec<u8>>()) }
+    fn cover(f: impl Fn(usize) -> [u8; 3]) -> Vec<Family> { all(f).families }
+    #[test]
+    fn the_line_has_the_large_colours_only() {
+        // Pink and light blue in large parts, a little green.
+        let l = all(|i| match i % 50 { 0..=24 => [240, 120, 160], 25..=47 => [110, 180, 240], _ => [30, 200, 60] }).line;
+        assert!(l.len() == 2 && l[0][0] == 1. && l[1][2] == 1., "{l:?}");
+        let l = all(|i| if i % 50 == 0 { [250, 130, 20] } else { [50, 80, 190] }).line;
+        assert!(l.iter().all(|c| c[2] == 1.), "{l:?}");
+    }
     #[test]
     fn far_colours_are_never_next_to_each_other() {
         for p in [cover(|i| match i % 8 { 0..=2 => [40, 70, 200], 3..=4 => [230, 130, 30], _ => [240, 240, 240] }), cover(|i| [[255, 0, 0], [0, 160, 0], [0, 0, 255]][i % 3])] {
@@ -152,7 +173,7 @@ mod tests {
     }
     #[test]
     fn always_something() {
-        for p in [cover(|_| [0; 3]), cover(|_| [255; 3]), cover(|i| [(i % 256) as u8; 3]), cover(|_| [70, 80, 82]), of(&[])] {
+        for p in [cover(|_| [0; 3]), cover(|_| [255; 3]), cover(|i| [(i % 256) as u8; 3]), cover(|_| [70, 80, 82]), of(&[]).families] {
             assert!(!p.is_empty() && p.iter().flat_map(|f| f.own.iter().chain([&f.far])).flatten().all(|v| (0. ..=1.).contains(v)), "{p:?}");
         }
     }
@@ -163,7 +184,9 @@ mod tests {
         for f in std::env::var("KEYS_CLIP").unwrap().split(';') {
             let mut d = std::fs::read(f).unwrap()[16..].to_vec();
             for p in d.chunks_mut(4) { p.swap(0, 2); }
-            println!("PAL {}", of(&d).iter().map(|f| f.own.iter().chain([&f.far]).map(|c| c.map(|v| format!("{:02x}", (255. * v.powf(1. / 2.2)).round() as u8)).concat()).collect::<Vec<_>>().join(",")).collect::<Vec<_>>().join(" "));
+            let c = of(&d);
+            let hex = |c: &mut dyn Iterator<Item = &Color>| c.map(|c| c.map(|v| format!("{:02x}", (255. * v.powf(1. / 2.2)).round() as u8)).concat()).collect::<Vec<_>>().join(",");
+            println!("PAL {} {}", hex(&mut c.line.iter()), c.families.iter().map(|f| hex(&mut f.own.iter().chain([&f.far]))).collect::<Vec<_>>().join(" "));
         }
     }
 }

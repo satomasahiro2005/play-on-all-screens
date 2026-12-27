@@ -26,7 +26,7 @@ impl Clip {
         for p in data.chunks_mut(4) { p.swap(0, 2); }
         Ok(Clip { w, h, n, fps: fps as f32 / 1000., data })
     }
-    pub fn colors(&self) -> Vec<palette::Family> { if self.n == 1 { palette::of(&self.data) } else { vec![] } }
+    pub fn colors(&self) -> palette::Cover { if self.n == 1 { palette::of(&self.data) } else { palette::Cover::default() } }
     fn one(&self, i: usize, spots: &[Spot], view: &View) -> Vec<f32> {
         let size = self.w * self.h * 4;
         average(&self.data[i.min(self.n - 1) * size..][..size], self.w * 4, self.w, self.h, spots, view)
@@ -112,7 +112,7 @@ pub unsafe fn run(test: bool) -> R<()> {
         let turn = Instant::now();
         let t = start.elapsed().as_secs_f32();
         while let Ok(c) = rx.try_recv() {
-            if let Ok(mut s) = show.lock() { s.colors = c.colors(); }
+            if let Ok(mut s) = show.lock() { s.cover(c.colors()); }
             stage.put(c, t);
         }
         board.tick();
@@ -185,8 +185,7 @@ mod tests {
         let sound: Vec<f32> = std::fs::read(get("KEYS_RAW")).unwrap().chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
         let (mut ear, mut show, mut stage) = (Ear::new(), Show::hard(), Stage::new());
         let c = Clip::read(&mut &std::fs::read(get("KEYS_CLIP")).unwrap()[..]).unwrap();
-        show.colors = c.colors();
-        println!("{:.2?}", show.colors);
+        show.cover(c.colors());
         stage.put(c, 0.);
         let (keys, dt, mut out, mut done) = (centres(), HOP as f32 / HZ, vec![], 0);
         let mut last = vec![];
