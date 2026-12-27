@@ -17,7 +17,7 @@
 // middle of the woofers for the moment of every fourth beat.
 use crate::ear::Heard;
 use std::collections::VecDeque;
-use crate::{palette::{Color, Cover}, Spot};
+use crate::{palette::{Color, Cover}, tone::lab, Spot};
 use crate::front::{SIDE, TOP};
 
 const N: usize = SIDE * 2 + TOP;
@@ -61,7 +61,7 @@ pub struct Show {
     look: usize, beats: usize,
     since: f32, period: f32, from: f32, side: f32, pulse: f32, wild: f32, on: f32, room: f32, gloom: f32,
     flares: Vec<(usize, f32)>, sparks: Vec<(usize, f32)>, seed: u32,
-    colors: Cover, paint: f32, clock: f32, guest: usize, family: usize, before: usize, turned: f32, left: f32,
+    colors: Cover, paint: f32, clock: f32, waits: Vec<usize>, family: usize, before: usize, turned: f32, left: f32,
     flow: VecDeque<Color>, went: f32, moved: f32, phase: f32, count: i32,
     hard: bool, // the whole strip jumps on the beat, not only what runs
     pub tempo: (f32, f32), // between how many beats a minute to listen for
@@ -69,14 +69,15 @@ pub struct Show {
 
 impl Show {
     pub fn new() -> Self {
-        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], paint: 0., clock: 0., guest: 0, family: 0, before: 0, turned: 9., left: 0., flow: VecDeque::new(), went: 0., moved: 0., phase: 0., count: 0, hard: false, tempo: crate::ear::RANGE }
+        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], paint: 0., clock: 0., waits: vec![], family: 0, before: 0, turned: 9., left: 0., flow: VecDeque::new(), went: 0., moved: 0., phase: 0., count: 0, hard: false, tempo: crate::ear::RANGE }
     }
     pub fn bpm(&self) -> f32 { 60. / self.period }
     pub fn hard() -> Self { Show { hard: true, ..Self::new() } }
     // The colours to use instead of those of the picture, or none.
     pub fn cover(&mut self, c: Cover) {
         if c.is_empty() { self.flow.clear(); }
-        (self.colors, self.guest, self.family, self.before, self.left) = (c, 0, 0, 0, 5.);
+        self.waits = vec![4; c.len()];
+        (self.colors, self.family, self.before, self.left) = (c, 0, 0, 5.);
     }
     fn dice(&mut self, n: usize) -> usize {
         self.seed ^= self.seed << 13;
@@ -124,12 +125,20 @@ impl Show {
         }
         if !self.colors.is_empty() { self.pour(dt); }
     }
-    // The first family and one of the others by turns, for some seconds each: less if the
-    // cover has only a little of it.
+    // The next family. What runs into another colour looks best when that is quite another,
+    // so it is a far one if there is any: of those the one that has waited longest, with
+    // the first coming round more often, and from less far. A close one so comes after a
+    // far one.
     fn turns(&mut self) {
         let n = self.colors.len();
         if n < 2 { return; }
-        let now = if self.family > 0 { 0 } else { self.guest += 1; 1 + (self.guest - 1) % (n - 1) };
+        let hue = |i: usize| { let [_, a, b] = lab(&self.colors[i].own[0]); b.atan2(a).to_degrees() };
+        let far = |i: usize| 180. - ((hue(i) - hue(self.family)).abs() % 360. - 180.).abs();
+        let most = (0..n).map(far).fold(0., f32::max).min(90.);
+        let wait = |i: usize| self.waits[i] * if i == 0 { 3 } else { 1 };
+        let now = (0..n).filter(|i| *i != self.family && far(*i) >= if *i == 0 { most.min(60.) } else { most }).max_by_key(|i| (wait(*i), n - i)).unwrap_or(0);
+        for w in &mut self.waits { *w += 1; }
+        (self.waits[self.family], self.waits[now]) = (1, 0);
         (self.before, self.family, self.turned) = (self.family, now, 0.);
         self.left = if self.colors[now].large { 4.5 } else { 2.5 } * (0.8 + self.dice(50) as f32 / 100.);
     }
@@ -407,10 +416,39 @@ mod tests {
         for a in &all { match parts.last_mut() { Some(p) if p.0 == a.2 => p.1 += 1, _ => parts.push((a.2, 1)) } }
         println!("{parts:?}");
         let order: String = parts.iter().map(|p| p.0).collect();
-        assert!(order.len() > 14 && "rgrb".repeat(9).starts_with(&order), "{order}");
+        // Never the same again, and all of them all the time.
+        assert!(order.len() > 14 && order.as_bytes().windows(5).all(|w| ['r', 'g', 'b'].iter().all(|c| w.contains(&(*c as u8)))), "{order}");
         for (c, n) in &parts[1..parts.len() - 1] { let r = if *c == 'b' { 190..470 } else { 340..760 }; assert!(r.contains(n), "{c} {n}"); }
         // Not all of the same length, so not by the bars.
         assert!(parts[1..].iter().any(|p| p.1.abs_diff(parts[2].1) > 60));
+    }
+    #[test]
+    fn it_goes_over_to_a_far_colour() {
+        // Red, and close to it orange and pink; cyan is far from all of them.
+        let one = |c: Color| Family { own: vec![c; 2], line: vec![c; 2], far: c, large: true };
+        let mut show = Show::hard();
+        show.cover(vec![one([1., 0.05, 0.05]), one([1., 0.4, 0.]), one([1., 0.1, 0.5]), one([0., 0.8, 1.])]);
+        let order: Vec<usize> = (0..24).map(|_| { show.turns(); show.family }).collect();
+        assert!(order.chunks(2).all(|c| c[0] == 3 && c[1] != 3), "{order:?}");
+        let n = |k: usize| order.iter().filter(|i| **i == k).count();
+        assert!(n(0) >= n(1) && n(0) >= n(2) && n(1) >= 2 && n(2) >= 2, "{order:?}");
+        // With close ones only it is one of those.
+        show.cover(vec![one([1., 0.05, 0.05]), one([1., 0.4, 0.])]);
+        assert!((0..6).map(|_| { show.turns(); show.family }).eq([1, 0, 1, 0, 1, 0]));
+    }
+    // KEYS_CLIP: covers as they come in, with ; between. In what order their colours come.
+    #[test]
+    #[ignore]
+    fn order() {
+        for f in std::env::var("KEYS_CLIP").unwrap().split(';') {
+            let mut d = std::fs::read(f).unwrap()[16..].to_vec();
+            for p in d.chunks_mut(4) { p.swap(0, 2); }
+            let mut show = Show::hard();
+            show.cover(crate::palette::of(&d));
+            let hex = |c: Color| c.map(|v| format!("{:02x}", (255. * v.powf(1. / 2.2)).round() as u8)).concat();
+            let all: Vec<String> = (0..14).map(|_| { let v = format!("{}:{:.1}", hex(show.colors[show.family].line[0]), show.left); show.turns(); v }).collect();
+            println!("ORDER {}", all.join(" "));
+        }
     }
     #[test]
     fn a_new_colour_runs_along_the_strip() {
