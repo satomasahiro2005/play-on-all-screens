@@ -119,7 +119,6 @@ pub fn of(pixels: &[u8]) -> Vec<Family> {
 mod tests {
     use super::*;
     fn cover(f: impl Fn(usize) -> [u8; 3]) -> Vec<Family> { of(&(0..4096).flat_map(|i| { let [r, g, b] = f(i); [b, g, r, 255] }).collect::<Vec<u8>>()) }
-    fn hue(c: &Color) -> f32 { let v = lab(c); v[2].atan2(v[1]) }
     #[test]
     fn far_colours_are_never_next_to_each_other() {
         for p in [cover(|i| match i % 8 { 0..=2 => [40, 70, 200], 3..=4 => [230, 130, 30], _ => [240, 240, 240] }), cover(|i| [[255, 0, 0], [0, 160, 0], [0, 0, 255]][i % 3])] {
