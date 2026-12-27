@@ -398,7 +398,7 @@ function heard(b) {
     const c = clip(128, 128, 0, Buffer.from(b.cover, "base64"));
     if (c) lights.show(c);
   }
-  // Spotify's own window cannot open these: it comes without the decoder.
+  // An extension cannot open the file in Spotify's page, so it is done here.
   if (ffmpeg && /^https:\/\/canvaz\.scdn\.co\/[\w\/.-]+$/.test(b.film)) {
     const mine = spotify.song;
     film(ffmpeg, b.film).then((c) => { if (c && mine === spotify.song) lights.show(c); }, (e) => log("FILM-FAIL", b.film, String(e.message || e)));

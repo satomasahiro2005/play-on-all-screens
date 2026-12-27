@@ -2,8 +2,9 @@
 // colour of its own place on the edge of the picture; only how bright it is moves.
 // Bright stretches run round and round, half a turn to a beat, and single lights
 // flare on the snares. Only when the whole picture is very dark are they white.
-// On the keys the same stretches are beams that turn about the middle, together with
-// the strip, and hit harder (keys).
+// The keys are the front of a party speaker: two woofers and a frame around them
+// (Part). The frame runs with the strip, the woofers turn against each other and
+// their middles jump with the bass.
 use crate::ear::Heard;
 use crate::Spot;
 use crate::front::{SIDE, TOP};
@@ -18,6 +19,25 @@ const ARMS: [f32; 3] = [2., 1., 4.];
 const DRAW: f32 = 430.;
 // Added to what runs and flares in the dark, at its brightest.
 const WHITE: [f32; 3] = [0.30, 0.27, 0.22];
+
+// What a key is of the speaker, and where on it, once round being 1.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part { Frame(f32), Ring(f32), Cone, Gap }
+
+fn part(s: &Spot) -> Part {
+    let (x, y) = (s.x * 16., s.y * 6.); // in keys
+    if y < 1. || y > 5. || x < 1.3 || x > 15. {
+        // From the bottom right, up, over the top, down and back along the bottom.
+        let (right, top, left) = (16. - x, y, x);
+        let near = right.min(top).min(left).min(6. - y);
+        let at = if near == right { 6. - y } else if near == top { 6. + right } else if near == left { 22. + y } else { 28. + x };
+        return Part::Frame(at / 44.);
+    }
+    // The one on the right is the one on the left in a mirror.
+    let (dx, dy) = (if x < 8. { x - 4.5 } else { 11.5 - x }, 3. - y);
+    let d = dx.hypot(dy);
+    if d < 1.2 { Part::Cone } else if d < 2.4 { Part::Ring((dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.)) } else { Part::Gap }
+}
 
 fn dark(film: &[f32]) -> f32 {
     let lit = film.chunks(3).map(|c| c[0].max(c[1]).max(c[2])).sum::<f32>() / (film.len() / 3).max(1) as f32;
@@ -76,8 +96,7 @@ impl Show {
     }
     // The bright stretches, 0 to 1, at a place on the ring: 0 is the bottom right, and
     // on up the right side.
-    fn run(&self, at: f32) -> f32 {
-        let arms = ARMS[self.look];
+    fn run(&self, at: f32, arms: f32) -> f32 {
         // How far behind a head this is, 0 to 1 of the way to the next.
         let u = ((self.turn() - at) * self.side * arms).rem_euclid(1.);
         (u / 0.06).min(1.) * (1. - u).powi(if arms == 1. { 2 } else { 3 })
@@ -85,27 +104,32 @@ impl Show {
     // How bright each light is, 0 to 1, and how much of that runs or flares.
     fn light(&self) -> Vec<(f32, f32)> {
         let mut out: Vec<(f32, f32)> = (0..N).map(|i| {
-            let run = self.run(i as f32 / RING) * (0.65 + 0.35 * self.pulse);
+            let run = self.run(i as f32 / RING, ARMS[self.look]) * (0.65 + 0.35 * self.pulse);
             let calm = 0.35;
             (calm + (run.max(0.10 + 0.10 * self.pulse) - calm) * self.wild, run * self.wild)
         }).collect();
         for (at, left) in &self.flares { let v = (left / 0.08).min(1.); out[*at] = (out[*at].0.max(v), out[*at].1.max(v)); }
         out
     }
-    // The keys, each in the colour it has in the picture. All of them jump on the beat,
-    // and are next to dark where no beam is.
+    // The keys, each in the colour it has in the picture, and dark between the parts.
     pub fn keys(&self, keys: &[Spot], film: &[f32]) -> Vec<f32> {
-        let gloom = dark(film);
+        let (gloom, arms, hit) = (dark(film), ARMS[self.look], self.pulse);
         let mut out = Vec::with_capacity(film.len());
         for (i, (s, c)) in keys.iter().zip(film.chunks(3)).enumerate() {
-            let at = (0.5 - s.y).atan2(s.x - 0.5) / std::f32::consts::TAU + 0.125;
-            let mut run = self.run(at).powf(0.85) * (0.8 + 0.2 * self.pulse);
-            for (at, left) in &self.sparks { if at % keys.len() == i { run = run.max((left / 0.10).min(1.)); } }
-            let calm = 0.6;
-            let v = calm + (run.max(0.02 + 0.13 * self.pulse) - calm) * self.wild;
-            // In a beam a colour is as bright as it gets without turning into another.
-            let most = (1. / c[0].max(c[1]).max(c[2]).max(0.01)).clamp(1., 3.);
-            let v = v * (1. + (most - 1.) * run * self.wild) * (0.4 + 0.6 * self.on);
+            let run = match part(s) {
+                Part::Frame(at) => {
+                    let spark = self.sparks.iter().filter(|(k, _)| k % keys.len() == i).map(|(_, left)| (left / 0.10).min(1.)).fold(0., f32::max);
+                    (self.run(at, arms) * (0.75 + 0.25 * hit)).max(0.03 + 0.12 * hit).max(spark)
+                }
+                Part::Ring(at) => (self.run(at, arms.min(2.)) * (0.75 + 0.25 * hit)).max(0.04 + 0.30 * hit),
+                Part::Cone => 0.01 + 0.99 * hit.powf(1.5),
+                Part::Gap => 0.,
+            };
+            // The parts have to show whatever the picture is, so where they are bright a
+            // colour is as bright as it gets without turning into another.
+            let most = (1. / c[0].max(c[1]).max(c[2]).max(0.01)).clamp(1., 8.);
+            let beat = run * (1. + (most - 1.) * run.sqrt());
+            let v = (0.6 + (beat - 0.6) * self.wild) * (0.4 + 0.6 * self.on);
             out.extend((0..3).map(|k| (c[k] * v + WHITE[k] * run * self.wild * gloom).min(1.)));
         }
         out
@@ -164,25 +188,43 @@ mod tests {
         }
     }
     #[test]
-    fn beams_go_over_every_key() {
+    fn two_woofers_and_a_frame() {
+        let parts: Vec<Part> = crate::centres().iter().map(part).collect();
+        let mut n = 0;
+        for w in [16, 15, 15, 14, 14, 10] {
+            println!("{}", parts[n..n + w].iter().map(|p| match p { Part::Frame(_) => '#', Part::Ring(_) => 'o', Part::Cone => '*', Part::Gap => '.' }).collect::<String>());
+            n += w;
+        }
+        assert_eq!(n, parts.len());
+        let count = |f: fn(&Part) -> bool, from: f32, to: f32| crate::centres().iter().zip(&parts).filter(|(s, p)| s.x > from && s.x < to && f(p)).count();
+        for (from, to) in [(0., 0.5), (0.5, 1.)] {
+            assert!(count(|p| matches!(p, Part::Ring(_)), from, to) >= 9);
+            assert!(count(|p| *p == Part::Cone, from, to) >= 3);
+        }
+        assert!(parts[..16].iter().chain(&parts[74..]).all(|p| matches!(p, Part::Frame(_))));
+    }
+    #[test]
+    fn the_keys_keep_their_colours_and_the_gaps_are_dark() {
         let keys = crate::centres();
-        let film: Vec<f32> = [0.8, 0.3, 0.1].repeat(keys.len());
+        let film: Vec<f32> = [0.4, 0.15, 0.05].repeat(keys.len());
         let (mut ear, mut show) = (Ear::new(), Show::new());
         let (mut lo, mut hi) = (vec![9f32; keys.len()], vec![0f32; keys.len()]);
         for (i, h) in ear.hear(&song(128., 24., true)).iter().enumerate() {
             show.hear(h, HOP as f32 / HZ, &film);
             if i < 400 { continue; }
             for (k, c) in show.keys(&keys, &film).chunks(3).enumerate() {
-                assert!((c[1] / c[0] - 0.375).abs() < 1e-3 && (c[2] / c[0] - 0.125).abs() < 1e-3);
+                assert!((c[1] - c[0] * 0.375).abs() < 1e-3 && (c[2] - c[0] * 0.125).abs() < 1e-3);
                 (lo[k], hi[k]) = (lo[k].min(c[0]), hi[k].max(c[0]));
             }
         }
-        assert!(lo.iter().all(|v| *v < 0.1) && hi.iter().all(|v| *v > 0.7), "{lo:.2?} {hi:.2?}");
+        for (k, s) in keys.iter().enumerate() {
+            if part(s) == Part::Gap { assert!(hi[k] < 0.02, "{k}: {}", hi[k]); } else { assert!(lo[k] < 0.1 && hi[k] > 0.6, "{k}: {} {}", lo[k], hi[k]); }
+        }
     }
     #[test]
-    fn the_keys_turn_the_way_the_strip_does() {
+    fn the_frame_turns_the_way_the_strip_does() {
         // One beam, up the right side, over the top and down the left.
-        let keys: Vec<Spot> = [(1., 0.5), (0.5, 0.), (0., 0.5), (0.5, 1.)].map(|(x, y)| Spot { x, y, w: 0., h: 0. }).into();
+        let keys: Vec<Spot> = [(0.97, 0.5), (0.5, 0.08), (0.03, 0.5), (0.5, 0.92)].map(|(x, y)| Spot { x, y, w: 0., h: 0. }).into();
         let mut show = Show::new();
         show.look = 1;
         let mut top = vec![(0f32, 0); 4];
