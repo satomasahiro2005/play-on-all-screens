@@ -113,7 +113,7 @@ pub unsafe fn run(test: bool) -> R<()> {
         board.tick();
         if let Some((v, rim)) = stage.look(t) {
             if let Ok(mut f) = film.lock() { *f = rim; }
-            let v = show.lock().map(|s| s.wave(&keys, &v)).unwrap_or(v);
+            let v = show.lock().map(|s| s.keys(&keys, &v)).unwrap_or(v);
             board.show(&v);
             n += 1;
             if test && said.elapsed() > Duration::from_secs(1) {
@@ -188,7 +188,7 @@ mod tests {
             if t * 30. < done as f32 { continue; }
             done += 1;
             let (k, rim) = stage.look(t).unwrap();
-            let (k, strip) = (show.wave(&keys, &k), show.draw(&rim));
+            let (k, strip) = (show.keys(&keys, &k), show.draw(&rim));
             last = rim;
             let mut pic = vec![12u8; 640 * 300 * 3];
             let mut dot = |x0: f32, y0: f32, x1: f32, y1: f32, c: &[f32]| for y in y0 as usize..y1 as usize { for x in x0 as usize..x1 as usize { for j in 0..3 { pic[(y * 640 + x) * 3 + j] = (255. * c[j].clamp(0., 1.).powf(1. / 2.2)) as u8; } } };
