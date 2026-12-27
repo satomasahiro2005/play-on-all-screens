@@ -22,7 +22,7 @@ const WHITE: [f32; 3] = [0.30, 0.27, 0.22];
 
 // What a key is of the speaker, and where on it, once round being 1.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Part { Frame(f32), Ring(f32), Cone, Gap }
+enum Part { Frame(f32), Ring(f32), Cone }
 
 fn part(s: &Spot) -> Part {
     let (x, y) = (s.x * 16., s.y * 6.); // in keys
@@ -33,10 +33,10 @@ fn part(s: &Spot) -> Part {
         let at = if near == right { 6. - y } else if near == top { 6. + right } else if near == left { 22. + y } else { 28. + x };
         return Part::Frame(at / 44.);
     }
-    // The one on the right is the one on the left in a mirror.
-    let (dx, dy) = (if x < 8. { x - 4.5 } else { 11.5 - x }, 3. - y);
-    let d = dx.hypot(dy);
-    if d < 1.2 { Part::Cone } else if d < 2.4 { Part::Ring((dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.)) } else { Part::Gap }
+    // The one on the right is the one on the left in a mirror. They are as wide as it
+    // takes to leave no key between them.
+    let (dx, dy) = (if x < 8.1 { x - 4.7 } else { 11.5 - x } / 3.4, (3. - y) / 2.);
+    if dx.hypot(dy) < 0.6 { Part::Cone } else { Part::Ring((dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.)) }
 }
 
 fn dark(film: &[f32]) -> f32 {
@@ -111,7 +111,7 @@ impl Show {
         for (at, left) in &self.flares { let v = (left / 0.08).min(1.); out[*at] = (out[*at].0.max(v), out[*at].1.max(v)); }
         out
     }
-    // The keys, each in the colour it has in the picture, and dark between the parts.
+    // The keys, each in the colour it has in the picture. None of them goes dark.
     pub fn keys(&self, keys: &[Spot], film: &[f32]) -> Vec<f32> {
         let (gloom, arms, hit) = (dark(film), ARMS[self.look], self.pulse);
         let mut out = Vec::with_capacity(film.len());
@@ -119,11 +119,10 @@ impl Show {
             let run = match part(s) {
                 Part::Frame(at) => {
                     let spark = self.sparks.iter().filter(|(k, _)| k % keys.len() == i).map(|(_, left)| (left / 0.10).min(1.)).fold(0., f32::max);
-                    (self.run(at, arms) * (0.75 + 0.25 * hit)).max(0.03 + 0.12 * hit).max(spark)
+                    (self.run(at, arms) * (0.75 + 0.25 * hit)).max(0.09 + 0.12 * hit).max(spark)
                 }
-                Part::Ring(at) => (self.run(at, arms.min(2.)) * (0.75 + 0.25 * hit)).max(0.04 + 0.30 * hit),
-                Part::Cone => 0.01 + 0.99 * hit.powf(1.5),
-                Part::Gap => 0.,
+                Part::Ring(at) => (self.run(at, arms.min(2.)) * (0.75 + 0.25 * hit)).max(0.09 + 0.25 * hit),
+                Part::Cone => 0.09 + 0.91 * hit.powf(1.5),
             };
             // The parts have to show whatever the picture is, so where they are bright a
             // colour is as bright as it gets without turning into another.
@@ -192,7 +191,7 @@ mod tests {
         let parts: Vec<Part> = crate::centres().iter().map(part).collect();
         let mut n = 0;
         for w in [16, 15, 15, 14, 14, 10] {
-            println!("{}", parts[n..n + w].iter().map(|p| match p { Part::Frame(_) => '#', Part::Ring(_) => 'o', Part::Cone => '*', Part::Gap => '.' }).collect::<String>());
+            println!("{}", parts[n..n + w].iter().map(|p| match p { Part::Frame(_) => '#', Part::Ring(_) => 'o', Part::Cone => '*' }).collect::<String>());
             n += w;
         }
         assert_eq!(n, parts.len());
@@ -204,7 +203,7 @@ mod tests {
         assert!(parts[..16].iter().chain(&parts[74..]).all(|p| matches!(p, Part::Frame(_))));
     }
     #[test]
-    fn the_keys_keep_their_colours_and_the_gaps_are_dark() {
+    fn the_keys_keep_their_colours_and_none_goes_dark() {
         let keys = crate::centres();
         let film: Vec<f32> = [0.4, 0.15, 0.05].repeat(keys.len());
         let (mut ear, mut show) = (Ear::new(), Show::new());
@@ -217,9 +216,7 @@ mod tests {
                 (lo[k], hi[k]) = (lo[k].min(c[0]), hi[k].max(c[0]));
             }
         }
-        for (k, s) in keys.iter().enumerate() {
-            if part(s) == Part::Gap { assert!(hi[k] < 0.02, "{k}: {}", hi[k]); } else { assert!(lo[k] < 0.1 && hi[k] > 0.6, "{k}: {} {}", lo[k], hi[k]); }
-        }
+        for k in 0..keys.len() { assert!(lo[k] > 0.03 && lo[k] < 0.15 && hi[k] > 0.6, "{k}: {} {}", lo[k], hi[k]); }
     }
     #[test]
     fn the_frame_turns_the_way_the_strip_does() {
