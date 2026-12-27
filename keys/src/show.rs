@@ -7,7 +7,8 @@
 // their middles jump with the bass.
 //
 // Under a cover, which is no film, it is not the place in the picture that gives a
-// light its colour: every stretch has one of a family of colours of the cover, and
+// light its colour. The strip is all in the main colour of the cover: more of them in
+// one line only look untidy. On the keys every stretch has one of a family, and
 // they change places on the beat. If there are more families they take turns (paint).
 // The one far colour that goes with a family leads the stretches, and is in the
 // middle of the woofers for the moment of every fourth beat.
@@ -186,10 +187,10 @@ impl Show {
     }
     // film: the edges of the picture. r, g, b of every light, linear, 0 to 1.
     pub fn draw(&self, film: &[f32]) -> Vec<f32> {
+        let main = self.colors.first().map(|f| f.own[0]);
         let mut out: Vec<f32> = self.light().iter().enumerate().flat_map(|(i, (v, run))| {
-            let at = i as f32 / RING;
-            let (_, n, head) = self.run(at, ARMS[self.look]);
-            let c = self.color(film.get(i * 3..i * 3 + 3).unwrap_or(&[0.; 3]), n, at * 2., head, 0.);
+            let film = film.get(i * 3..i * 3 + 3).unwrap_or(&[0.; 3]);
+            let c = [0, 1, 2].map(|k| film[k] + (main.map_or(film[k], |m| m[k]) - film[k]) * self.paint);
             let room = self.room + (1. - self.room) * self.paint;
             [0, 1, 2].map(|k| (c[k] * v * room + WHITE[k] * run * self.gloom * (1. - self.paint)) * self.on)
         }).collect();
@@ -293,13 +294,13 @@ mod tests {
         assert!(top.windows(2).all(|w| w[0].1 < w[1].1), "{top:?}");
     }
     #[test]
-    fn no_white_on_the_strip_under_a_cover() {
-        let mut show = Show::new();
-        show.colors = vec![Family { own: [[1., 0., 0.]; 4], far: [0., 0., 1.] }, Family { own: [[0., 0., 1.]; 4], far: [1., 0., 0.] }];
+    fn one_colour_on_the_strip_under_a_cover() {
+        let mut show = Show::hard();
+        show.colors = vec![Family { own: [[1., 0.5, 0.], [0., 0., 1.], [1., 0.5, 0.], [0., 1., 0.]], far: [0., 0., 1.] }, Family { own: [[0., 0., 1.]; 4], far: [1., 0., 0.] }];
         let mut ear = Ear::new();
-        for (i, h) in ear.hear(&song(128., 16., true)).iter().enumerate() {
+        for (i, h) in ear.hear(&song(128., 24., true)).iter().enumerate() {
             show.hear(h, HOP as f32 / HZ, &scene());
-            if i > 400 { assert!(show.draw(&scene()).chunks(3).all(|c| c[1] < 1e-3)); }
+            if i > 400 { assert!(show.draw(&scene()).chunks(3).all(|c| (c[1] - c[0] * 0.5).abs() < 1e-3 && c[2] < 1e-3)); }
         }
     }
     #[test]
