@@ -7,10 +7,10 @@
 // their middles jump with the bass.
 //
 // Under a cover, which is no film, it is not the place in the picture that gives a
-// light its colour: every stretch has one of the colours of the cover, and they
-// change places on the beat (paint).
+// light its colour: every stretch has one of a family of colours of the cover, and
+// they change places on the beat. If there are more families they take turns (paint).
 use crate::ear::Heard;
-use crate::{palette::Color, Spot};
+use crate::{palette::{Color, Family}, Spot};
 use crate::front::{SIDE, TOP};
 
 const N: usize = SIDE * 2 + TOP;
@@ -52,13 +52,15 @@ pub struct Show {
     look: usize, beats: usize,
     since: f32, period: f32, from: f32, side: f32, pulse: f32, wild: f32, on: f32, room: f32, gloom: f32,
     flares: Vec<(usize, f32)>, sparks: Vec<(usize, f32)>, seed: u32,
-    pub colors: Vec<Color>, paint: f32, clock: f32,
+    pub colors: Vec<Family>, paint: f32, clock: f32, family: usize, before: usize, turned: f32,
+    hard: bool, // the whole strip jumps on the beat, not only what runs
 }
 
 impl Show {
     pub fn new() -> Self {
-        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], paint: 0., clock: 0. }
+        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], paint: 0., clock: 0., family: 0, before: 0, turned: 9., hard: false }
     }
+    pub fn hard() -> Self { Show { hard: true, ..Self::new() } }
     fn dice(&mut self, n: usize) -> usize {
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 17;
@@ -75,6 +77,7 @@ impl Show {
         self.on = if h.silent { (self.on - dt / 0.8).max(0.) } else { (self.on + dt / 0.15).min(1.) };
         self.since += dt;
         self.clock = (self.clock + dt) % 36000.;
+        self.turned += dt;
         self.paint = if self.colors.is_empty() { (self.paint - dt / 0.5).max(0.) } else { (self.paint + dt / 0.5).min(1.) };
         self.pulse = (self.pulse * (-dt / 0.16).exp()).max(h.low * h.low * 0.5);
         // With no beat for a while it is just the picture.
@@ -94,7 +97,10 @@ impl Show {
             self.pulse = 1.;
             self.beats += 1;
             if self.beats % 8 == 0 { self.side = -self.side; }
-            if self.beats % 16 == 0 { self.look = (self.look + 1) % ARMS.len(); }
+            if self.beats % 16 == 0 {
+                self.look = (self.look + 1) % ARMS.len();
+                (self.before, self.family, self.turned) = (self.family, self.family + 1, 0.);
+            }
         }
         if h.snap && self.wild > 0.2 {
             // Not on the strip under a cover, where they would be white.
@@ -116,8 +122,9 @@ impl Show {
     fn color(&self, film: &[f32], which: i32, at: f32, flash: f32) -> Color {
         let film = [film[0], film[1], film[2]];
         if self.colors.is_empty() || self.paint == 0. { return film; }
-        let n = self.colors.len();
-        let on = |i: i32| self.colors[i.rem_euclid(n as i32) as usize];
+        let (old, new) = (self.colors[self.before % self.colors.len()], self.colors[self.family % self.colors.len()]);
+        let over = (self.turned / 0.5).min(1.);
+        let on = |i: i32| { let (a, b) = (old[i.rem_euclid(4) as usize], new[i.rem_euclid(4) as usize]); [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * over) };
         let f = at * 1.5 + self.clock * 0.12;
         let (a, b, k) = (on(f.floor() as i32), on(f.floor() as i32 + 1), f.rem_euclid(1.));
         let k = k * k * (3. - 2. * k);
@@ -132,9 +139,13 @@ impl Show {
     // How bright each light is, 0 to 1, and how much of that runs or flares.
     fn light(&self) -> Vec<(f32, f32)> {
         let mut out: Vec<(f32, f32)> = (0..N).map(|i| {
-            let run = self.run(i as f32 / RING, ARMS[self.look]).0 * (0.65 + 0.35 * self.pulse);
-            let calm = 0.35;
-            (calm + (run.max(0.10 + 0.10 * self.pulse) - calm) * self.wild, run * self.wild)
+            let (run, calm) = (self.run(i as f32 / RING, ARMS[self.look]).0, 0.35);
+            // All of it at once is more than the board lets through, so what runs is
+            // held back: the jump has to be one in the light of the whole strip.
+            let hit = self.pulse.powi(3);
+            let run = run * if self.hard { 0.38 - 0.13 * hit } else { 0.65 + 0.35 * self.pulse };
+            let v = if self.hard { run + 0.015 + 0.40 * hit } else { run.max(0.10 + 0.10 * self.pulse) };
+            (calm + (v - calm) * self.wild, run * self.wild)
         }).collect();
         for (at, left) in &self.flares { let v = (left / 0.08).min(1.); out[*at] = (out[*at].0.max(v), out[*at].1.max(v)); }
         out
@@ -279,12 +290,32 @@ mod tests {
     #[test]
     fn no_white_on_the_strip_under_a_cover() {
         let mut show = Show::new();
-        show.colors = vec![[1., 0., 0.], [0., 0., 1.]];
+        show.colors = vec![[[1., 0., 0.]; 4], [[0., 0., 1.]; 4]];
         let mut ear = Ear::new();
         for (i, h) in ear.hear(&song(128., 16., true)).iter().enumerate() {
             show.hear(h, HOP as f32 / HZ, &scene());
             if i > 400 { assert!(show.draw(&scene()).chunks(3).all(|c| c[1] < 1e-3)); }
         }
+    }
+    #[test]
+    fn the_whole_strip_jumps_on_the_beat() {
+        let mut show = Show::hard();
+        show.colors = vec![[[1., 0.1, 0.1], [0.1, 0.2, 1.], [1., 0.1, 0.1], [1., 0.4, 0.4]]];
+        let (mut ear, mut all) = (Ear::new(), vec![]);
+        for h in ear.hear(&song(128., 20., true)) {
+            show.hear(&h, HOP as f32 / HZ, &scene());
+            let v = show.draw(&scene());
+            // As the board does, which lets 350 mA through.
+            let k = (350. / (v.iter().sum::<f32>() * 20.)).min(1.);
+            all.push(v.chunks(3).map(|c| k * c[0].max(c[2])).collect::<Vec<_>>());
+        }
+        let all = &all[600..];
+        let (mut sums, mut dim): (Vec<f32>, Vec<f32>) = all.iter().map(|v| (v.iter().sum::<f32>(), v.iter().cloned().fold(9., f32::min))).unzip();
+        sums.sort_by(f32::total_cmp);
+        dim.sort_by(f32::total_cmp);
+        let at = |v: &[f32], q: f32| v[(v.len() as f32 * q) as usize];
+        println!("whole strip {:.1} to {:.1}, dimmest light {:.3} to {:.3}", at(&sums, 0.1), at(&sums, 0.95), at(&dim, 0.1), at(&dim, 0.95));
+        assert!(at(&sums, 0.95) > 2. * at(&sums, 0.1) && at(&dim, 0.95) > 5. * at(&dim, 0.1));
     }
     #[test]
     fn half_a_turn_to_a_beat() {

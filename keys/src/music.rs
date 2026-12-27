@@ -26,7 +26,7 @@ impl Clip {
         for p in data.chunks_mut(4) { p.swap(0, 2); }
         Ok(Clip { w, h, n, fps: fps as f32 / 1000., data })
     }
-    pub fn colors(&self) -> Vec<palette::Color> { if self.n == 1 { palette::of(&self.data) } else { vec![] } }
+    pub fn colors(&self) -> Vec<palette::Family> { if self.n == 1 { palette::of(&self.data) } else { vec![] } }
     fn one(&self, i: usize, spots: &[Spot], view: &View) -> Vec<f32> {
         let size = self.w * self.h * 4;
         average(&self.data[i.min(self.n - 1) * size..][..size], self.w * 4, self.w, self.h, spots, view)
@@ -98,7 +98,7 @@ pub unsafe fn run(test: bool) -> R<()> {
     let strip = if test { None } else { front::Front::open() };
     let mut board = Board::new(!test);
     if !test && strip.is_none() && board.missing() { return Err("no lights".into()); }
-    let (film, show) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(Show::new())));
+    let (film, show) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(Show::hard())));
     let ear = {
         let (film, show, quit) = (film.clone(), show.clone(), quit.clone());
         std::thread::spawn(move || {
@@ -183,7 +183,7 @@ mod tests {
     fn picture() {
         let get = |k: &str| std::env::var(k).unwrap();
         let sound: Vec<f32> = std::fs::read(get("KEYS_RAW")).unwrap().chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
-        let (mut ear, mut show, mut stage) = (Ear::new(), Show::new(), Stage::new());
+        let (mut ear, mut show, mut stage) = (Ear::new(), Show::hard(), Stage::new());
         let c = Clip::read(&mut &std::fs::read(get("KEYS_CLIP")).unwrap()[..]).unwrap();
         show.colors = c.colors();
         println!("{:.2?}", show.colors);
