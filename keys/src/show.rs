@@ -97,7 +97,9 @@ impl Show {
             if self.beats % 16 == 0 { self.look = (self.look + 1) % ARMS.len(); }
         }
         if h.snap && self.wild > 0.2 {
-            for _ in 0..3 + self.dice(3) { let at = self.dice(N); self.flares.push((at, 0.08)); }
+            // Not on the strip under a cover, where they would be white.
+            let n = if self.colors.is_empty() { 3 + self.dice(3) } else { 0 };
+            for _ in 0..n { let at = self.dice(N); self.flares.push((at, 0.08)); }
             for _ in 0..4 + self.dice(4) { let at = self.dice(1 << 16); self.sparks.push((at, 0.14)); }
         }
     }
@@ -171,8 +173,7 @@ impl Show {
     pub fn draw(&self, film: &[f32]) -> Vec<f32> {
         let mut out: Vec<f32> = self.light().iter().enumerate().flat_map(|(i, (v, run))| {
             let at = i as f32 / RING;
-            let flash = self.flares.iter().filter(|(k, _)| *k == i).map(|(_, left)| (left / 0.08).min(1.)).fold(0., f32::max);
-            let c = self.color(film.get(i * 3..i * 3 + 3).unwrap_or(&[0.; 3]), self.run(at, ARMS[self.look]).1, at * 2., flash);
+            let c = self.color(film.get(i * 3..i * 3 + 3).unwrap_or(&[0.; 3]), self.run(at, ARMS[self.look]).1, at * 2., 0.);
             let room = self.room + (1. - self.room) * self.paint;
             [0, 1, 2].map(|k| (c[k] * v * room + WHITE[k] * run * self.gloom * (1. - self.paint)) * self.on)
         }).collect();
@@ -274,6 +275,16 @@ mod tests {
             for (t, v) in top.iter_mut().zip(show.keys(&keys, &[0.5; 12]).chunks(3)) { if v[0] > t.0 { *t = (v[0], i); } }
         }
         assert!(top.windows(2).all(|w| w[0].1 < w[1].1), "{top:?}");
+    }
+    #[test]
+    fn no_white_on_the_strip_under_a_cover() {
+        let mut show = Show::new();
+        show.colors = vec![[1., 0., 0.], [0., 0., 1.]];
+        let mut ear = Ear::new();
+        for (i, h) in ear.hear(&song(128., 16., true)).iter().enumerate() {
+            show.hear(h, HOP as f32 / HZ, &scene());
+            if i > 400 { assert!(show.draw(&scene()).chunks(3).all(|c| c[1] < 1e-3)); }
+        }
     }
     #[test]
     fn half_a_turn_to_a_beat() {
