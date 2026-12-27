@@ -7,7 +7,7 @@ $dist = "$root\dist"; $tmp = "$dist\tmp"
 if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
 New-Item -ItemType Directory -Force "$tmp\app\host", "$tmp\app\scripts", "$tmp\ext" | Out-Null
 & "$PSScriptRoot\build.ps1" -Out "$tmp\app\host\mirror.exe"
-$files = 'server.js','store.js','media.js','player.js','tools.js','qr.js','mpv_bridge.js','mpv_bridge.bat','mpv-input.conf','remote.html','remote.js','extension_id.txt'
+$files = 'server.js','store.js','media.js','player.js','lights.js','tools.js','qr.js','mpv_bridge.js','mpv_bridge.bat','mpv-input.conf','remote.html','remote.js','extension_id.txt'
 foreach ($f in $files) { Copy-Item "$root\host\$f" "$tmp\app\host" }
 Copy-Item "$root\scripts\screens.ps1" "$tmp\app\scripts"
 Copy-Item "$root\LICENSE" "$tmp\app"

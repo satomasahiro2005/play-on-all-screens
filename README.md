@@ -1,6 +1,6 @@
 # Play on all screens
 
-![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-in_review-4285F4?logo=chromewebstore&logoColor=white)
+[![Chrome Web Store](https://img.shields.io/chrome-web-store/v/opfkdmcljdmdbongjlfpmicdelbnjepp?label=Chrome%20Web%20Store)](https://chromewebstore.google.com/detail/opfkdmcljdmdbongjlfpmicdelbnjepp)
 [![Windows app](https://img.shields.io/github/v/release/satomasahiro2005/play-on-all-screens?label=Windows%20app)](https://github.com/satomasahiro2005/play-on-all-screens/releases/latest)
 [![License](https://img.shields.io/github/license/satomasahiro2005/play-on-all-screens)](LICENSE)
 
@@ -12,7 +12,7 @@ A browser extension for Windows that plays the video in your tab on every screen
 
 Needs Windows 10 or 11 (64-bit) and Chrome, Edge, Brave or Vivaldi.
 
-1. Download this repository (Code > Download ZIP) and unzip it. Open `chrome://extensions`, turn on Developer mode, choose Load unpacked and pick the `extension` folder.
+1. Add the extension from the [Chrome Web Store](https://chromewebstore.google.com/detail/opfkdmcljdmdbongjlfpmicdelbnjepp).
 2. A setup page opens. Download the Windows app from it and run it. No administrator rights are needed.
 3. Open a YouTube video and click the extension.
 
@@ -23,6 +23,7 @@ The app is not code-signed, so Windows may warn about it. Choose More info, then
 | | |
 |---|---|
 | Play now, Play next, Add to queue | In the popup. `Alt+M` is Play now |
+| Buttons in YouTube's player | Turn on Buttons on YouTube in the popup |
 | Phone remote | Scan the QR code in the popup, or type the address next to it |
 | Reorder, remove | Drag the handle. On a phone, swipe right to play next, left to remove |
 | Work in front of it | Put any window on top. Click mpv in the taskbar to bring every screen back to the front |
@@ -43,7 +44,7 @@ Setup downloads mpv, yt-dlp and [Node.js](https://nodejs.org) from their own rel
 powershell -File scripts\install.ps1         use this folder instead of the installed app
 powershell -File scripts\server.ps1 -Start   restart after editing host\
 powershell -File scripts\package.ps1         build the installer and the store zip into dist\
-node --test test/store.test.js test/media.test.js
+node --test test/*.test.js
 ```
 
 `install.ps1` expects mpv, yt-dlp and Node.js to be installed already.
