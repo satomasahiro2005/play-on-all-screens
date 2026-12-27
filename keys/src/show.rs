@@ -10,11 +10,13 @@
 // light its colour. The strip has only close and large colours of the cover, going over
 // into each other: others, or edges between them, look untidy in one line. On the keys every
 // stretch has one of a family, and they change places on the beat. A colour of the cover
-// that is quite another comes in with its own family at the end of four bars (hear), on
-// both of them.
+// that is quite another comes in with its own family for some seconds, whatever the bars
+// do (turns). On the keys all of them change; on the strip it is what comes out of the
+// end from then on that has the new colours, and the old ones run off the other (pour).
 // The one far colour that goes with a family leads the stretches, and is in the
 // middle of the woofers for the moment of every fourth beat.
 use crate::ear::Heard;
+use std::collections::VecDeque;
 use crate::{palette::{Color, Cover, Family}, Spot};
 use crate::front::{SIDE, TOP};
 
@@ -22,6 +24,8 @@ const N: usize = SIDE * 2 + TOP;
 // The strip is open at the bottom. What runs off one end comes back at the other
 // as if it had gone along there.
 const RING: f32 = (N + TOP) as f32;
+// How finely the colours that run along the strip are kept, to a light.
+const FINE: usize = 4;
 // How many bright stretches run round.
 const ARMS: [f32; 3] = [2., 1., 4.];
 // What the lights may draw on average, in mA, at 20 for one colour full on.
@@ -57,19 +61,23 @@ pub struct Show {
     look: usize, beats: usize,
     since: f32, period: f32, from: f32, side: f32, pulse: f32, wild: f32, on: f32, room: f32, gloom: f32,
     flares: Vec<(usize, f32)>, sparks: Vec<(usize, f32)>, seed: u32,
-    colors: Cover, paint: f32, clock: f32, phrase: usize, family: usize, before: usize, turned: f32,
+    colors: Cover, paint: f32, clock: f32, guest: usize, family: usize, before: usize, turned: f32, left: f32,
+    flow: VecDeque<Color>, went: f32, moved: f32, phase: f32, count: i32,
     hard: bool, // the whole strip jumps on the beat, not only what runs
     pub tempo: (f32, f32), // between how many beats a minute to listen for
 }
 
 impl Show {
     pub fn new() -> Self {
-        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], paint: 0., clock: 0., phrase: 0, family: 0, before: 0, turned: 9., hard: false, tempo: crate::ear::RANGE }
+        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], paint: 0., clock: 0., guest: 0, family: 0, before: 0, turned: 9., left: 0., flow: VecDeque::new(), went: 0., moved: 0., phase: 0., count: 0, hard: false, tempo: crate::ear::RANGE }
     }
     pub fn bpm(&self) -> f32 { 60. / self.period }
     pub fn hard() -> Self { Show { hard: true, ..Self::new() } }
     // The colours to use instead of those of the picture, or none.
-    pub fn cover(&mut self, c: Cover) { (self.colors, self.phrase, self.family, self.before) = (c, 0, 0, 0); }
+    pub fn cover(&mut self, c: Cover) {
+        if c.is_empty() { self.flow.clear(); }
+        (self.colors, self.guest, self.family, self.before, self.left) = (c, 0, 0, 0, 5.);
+    }
     fn dice(&mut self, n: usize) -> usize {
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 17;
@@ -106,22 +114,56 @@ impl Show {
             self.pulse = 1.;
             self.beats += 1;
             if self.beats % 8 == 0 { self.side = -self.side; }
-            if self.beats % 16 == 0 {
-                self.look = (self.look + 1) % ARMS.len();
-                self.phrase += 1;
-            }
-            // Of every four bars the first family has the beginning and another the end:
-            // two bars, or one if the cover has only a little of it.
-            let n = self.colors.len();
-            let guest = if n > 1 { 1 + self.phrase % (n - 1) } else { 0 };
-            let now = if n > 1 && self.beats % 16 >= if self.colors[guest].large { 8 } else { 12 } { guest } else { 0 };
-            if now != self.family { (self.before, self.family, self.turned) = (self.family, now, 0.); }
+            if self.beats % 16 == 0 { self.look = (self.look + 1) % ARMS.len(); }
         }
         if h.snap && self.wild > 0.2 {
             // Not on the strip under a cover, where they would be white.
             let n = if self.colors.is_empty() { 3 + self.dice(3) } else { 0 };
             for _ in 0..n { let at = self.dice(N); self.flares.push((at, 0.08)); }
             for _ in 0..4 + self.dice(4) { let at = self.dice(1 << 16); self.sparks.push((at, 0.14)); }
+        }
+        if !self.colors.is_empty() { self.pour(dt); }
+    }
+    // The first family and one of the others by turns, for some seconds each: less if the
+    // cover has only a little of it.
+    fn turns(&mut self) {
+        let n = self.colors.len();
+        if n < 2 { return; }
+        let now = if self.family > 0 { 0 } else { self.guest += 1; 1 + (self.guest - 1) % (n - 1) };
+        (self.before, self.family, self.turned) = (self.family, now, 0.);
+        self.left = if self.colors[now].large { 4.5 } else { 2.5 } * (0.8 + self.dice(50) as f32 / 100.);
+    }
+    // Moves the colours on the strip as far as the stretches have gone, or slowly while
+    // there is no beat, and puts new ones in where those come from. Each stretch begins
+    // in one colour of the family and ends in the next, so between two of them, where it
+    // is dark, is the place to go over to another family.
+    fn pour(&mut self, dt: f32) {
+        let (turn, arms) = (self.turn(), ARMS[self.look]);
+        let mut gone = (turn - self.went).abs();
+        if gone > 400. { gone = 840. - gone; } // it came round
+        self.went = turn;
+        let slow = dt * 0.2;
+        let from = if self.side > 0. { 0. } else { (N as f32 - 1.) / RING };
+        let was = self.phase;
+        self.phase = if gone >= slow { ((turn - from) * self.side * arms).rem_euclid(1.) } else { (was + slow * arms) % 1. };
+        self.left -= dt;
+        let next = self.phase < was;
+        if next { self.count += 1; }
+        let old = self.family;
+        if self.left < 0. && (next || self.left < -1.5) { self.turns(); }
+        self.moved += gone.max(slow) * RING * FINE as f32;
+        let mut n = self.moved as usize;
+        self.moved -= n as f32;
+        if self.flow.is_empty() { n = N * FINE; }
+        for j in (0..n.min(N * FINE)).rev() {
+            let u = self.phase - j as f32 / FINE as f32 / RING * arms;
+            let family = &self.colors[if u < 0. { old } else { self.family }];
+            let (i, k) = (self.count + u.floor() as i32, u.rem_euclid(1.));
+            let (a, b) = [i, i + 1].map(|i| family.line[i.rem_euclid(family.line.len() as i32) as usize]).into();
+            let k = k * k * (3. - 2. * k);
+            let c = [0, 1, 2].map(|j| a[j] + (b[j] - a[j]) * k);
+            if self.side > 0. { self.flow.push_front(c); self.flow.truncate(N * FINE); }
+            else { self.flow.push_back(c); if self.flow.len() > N * FINE { self.flow.pop_front(); } }
         }
     }
     // The bright stretches, 0 to 1, at a place on the ring, and which one it is: 0 is
@@ -153,15 +195,10 @@ impl Show {
             film[i] + (v - film[i]) * self.paint
         })
     }
-    // The colour of the strip there: each stretch begins in one and ends in the next.
-    fn along(&self, at: f32) -> Option<Color> {
-        if self.colors.is_empty() { return None; }
-        let u = (self.turn() - at) * self.side * ARMS[self.look];
-        let (i, k) = (u.floor() as i32, u.rem_euclid(1.));
-        let k = k * k * (3. - 2. * k);
-        let both = |a: Color, b: Color, k: f32| [0, 1, 2].map(|j| a[j] + (b[j] - a[j]) * k);
-        let of = |f: &Family| { let on = |i: i32| f.line[i.rem_euclid(f.line.len() as i32) as usize]; both(on(i), on(i + 1), k) };
-        Some(both(of(&self.colors[self.before]), of(&self.colors[self.family]), (self.turned / 0.2).min(1.)))
+    // The colour that has come as far as this light.
+    fn along(&self, light: usize) -> Option<Color> {
+        if self.flow.len() < N * FINE { return None; }
+        Some([0, 1, 2].map(|j| self.flow.range(light * FINE..(light + 1) * FINE).map(|c| c[j]).sum::<f32>() / FINE as f32))
     }
     // How bright each light is, 0 to 1, and how much of that runs or flares.
     fn light(&self) -> Vec<(f32, f32)> {
@@ -211,7 +248,7 @@ impl Show {
     pub fn draw(&self, film: &[f32]) -> Vec<f32> {
         let mut out: Vec<f32> = self.light().iter().enumerate().flat_map(|(i, (v, run))| {
             let film = film.get(i * 3..i * 3 + 3).unwrap_or(&[0.; 3]);
-            let line = self.along(i as f32 / RING);
+            let line = self.along(i);
             let c = [0, 1, 2].map(|k| film[k] + (line.map_or(film[k], |m| m[k]) - film[k]) * self.paint);
             let room = self.room + (1. - self.room) * self.paint;
             [0, 1, 2].map(|k| (c[k] * v * room + WHITE[k] * run * self.gloom * (1. - self.paint)) * self.on)
@@ -351,25 +388,50 @@ mod tests {
         println!("whole strip {:.1} to {:.1}, dimmest light {:.3} to {:.3}", at(&sums, 0.1), at(&sums, 0.95), at(&dim, 0.1), at(&dim, 0.95));
         assert!(at(&sums, 0.95) > 2. * at(&sums, 0.1) && at(&dim, 0.95) > 5. * at(&dim, 0.1));
     }
-    #[test]
-    fn another_colour_ends_the_four_bars() {
+    // Red with large green and a little blue, a beat every half second or none at all.
+    // What the lights at the two ends and the keys have, a hundred times a second.
+    fn turns(beats: bool, secs: usize) -> Vec<(char, char, char, f32)> {
         let one = |c: Color, large| Family { own: vec![c; 2], line: vec![c; 2], far: c, large };
         let mut show = Show::hard();
         show.cover(vec![one([1., 0., 0.], true), one([0., 1., 0.], true), one([0., 0., 1.], false)]);
-        let mut seen = String::new();
-        for i in 0..64 * 50 {
-            show.hear(&Heard { beat: i % 50 == 0, period: 0.5, low: 0.5, ..Default::default() }, 0.01, &[]);
-            // Halfway from one beat to the next.
-            if i % 50 == 25 {
-                let c = show.color(&[0.; 3], 0, 0., 0., 0.);
-                // The strip goes with the keys.
-                let top = c.iter().cloned().fold(0., f32::max);
-                for l in (0..9).map(|k| show.along(k as f32 / 9.).unwrap()) { assert!((0..3).all(|j| (l[j] - c[j] / top).abs() < 1e-3), "{c:?} {l:?}"); }
-                seen.push(['r', 'g', 'b'][(0..3).max_by(|a, b| c[*a].total_cmp(&c[*b])).unwrap()]);
+        let name = |c: Color| ['r', 'g', 'b'][(0..3).max_by(|a, b| c[*a].total_cmp(&c[*b])).unwrap()];
+        (0..secs * 100).map(|i| {
+            show.hear(&Heard { beat: beats && i % 50 == 0, period: 0.5, low: 0.5, ..Default::default() }, 0.01, &[]);
+            (name(show.along(0).unwrap()), name(show.along(N - 1).unwrap()), name(show.color(&[0.; 3], 0, 0., 0., 0.)), show.side)
+        }).collect()
+    }
+    #[test]
+    fn another_colour_comes_now_and_then() {
+        let all = turns(true, 90);
+        let mut parts: Vec<(char, usize)> = vec![];
+        for a in &all { match parts.last_mut() { Some(p) if p.0 == a.2 => p.1 += 1, _ => parts.push((a.2, 1)) } }
+        println!("{parts:?}");
+        let order: String = parts.iter().map(|p| p.0).collect();
+        assert!(order.len() > 14 && "rgrb".repeat(9).starts_with(&order), "{order}");
+        for (c, n) in &parts[1..parts.len() - 1] { let r = if *c == 'b' { 190..470 } else { 340..760 }; assert!(r.contains(n), "{c} {n}"); }
+        // Not all of the same length, so not by the bars.
+        assert!(parts[1..].iter().any(|p| p.1.abs_diff(parts[2].1) > 60));
+    }
+    #[test]
+    fn a_new_colour_runs_along_the_strip() {
+        for (beats, least, most) in [(true, 10, 120), (false, 250, 480)] {
+            let all = turns(beats, 60);
+            let mut n = 0;
+            for i in 1..all.len() - 1000 {
+                if all[i].2 == all[i - 1].2 { continue; }
+                // The keys change in the middle of their fade, so look from a little before.
+                let end = |a: &(char, char, char, f32), far: bool| if (a.3 > 0.) != far { a.0 } else { a.1 };
+                let (new, i) = (all[i].2, i - 12);
+                if all[i..i + 100].iter().any(|a| a.3 != all[i].3) { continue; } // it turned round
+                let near = all[i..].iter().position(|a| end(a, false) == new).unwrap();
+                // The other end may still have it from the last time.
+                let gone = all[i..].iter().position(|a| end(a, true) != new).unwrap();
+                let far = gone + all[i + gone..].iter().position(|a| end(a, true) == new).unwrap();
+                assert!(near < 20 && (least..most).contains(&(far - near)), "{beats} {i}: {near} {far}");
+                n += 1;
             }
+            assert!(n >= 4, "{beats} {n}");
         }
-        // The first beat is number 1.
-        assert_eq!(seen, "rrrrrrrggggggggrrrrrrrrrrrrbbbbrrrrrrrrggggggggrrrrrrrrrrrrbbbbr");
     }
     #[test]
     fn half_a_turn_to_a_beat() {
