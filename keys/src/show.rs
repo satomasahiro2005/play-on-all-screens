@@ -17,7 +17,7 @@
 // middle of the woofers for the moment of every fourth beat.
 use crate::ear::Heard;
 use std::collections::VecDeque;
-use crate::{palette::{Color, Cover, Family}, Spot};
+use crate::{palette::{Color, Cover}, Spot};
 use crate::front::{SIDE, TOP};
 
 const N: usize = SIDE * 2 + TOP;
@@ -263,7 +263,7 @@ impl Show {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ear::{tests::song, Ear, HOP, HZ};
+    use crate::{ear::{tests::song, Ear, HOP, HZ}, palette::Family};
 
     fn run(v: &[f32], film: &[f32]) -> Vec<Vec<f32>> {
         let (mut ear, mut show) = (Ear::new(), Show::new());
