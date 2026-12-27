@@ -46,9 +46,10 @@ impl Front {
 
 // A light show in time with whatever the computer is playing, over the edges of the
 // picture if there is one (film, kept up to date by others), until told to stop.
-pub unsafe fn party(mut f: Front, film: &Mutex<Vec<f32>>, quit: &AtomicBool) -> R<()> {
-    f.gain = 1.;
-    let (mut tap, mut ear, mut show): (Option<Tap>, _, _) = (None, Ear::new(), Show::new());
+// stay: others are looking at the show too, so go on without a strip.
+pub unsafe fn party(mut f: Option<Front>, film: &Mutex<Vec<f32>>, show: &Mutex<Show>, quit: &AtomicBool, stay: bool) -> R<()> {
+    if let Some(f) = &mut f { f.gain = 1.; }
+    let (mut tap, mut ear): (Option<Tap>, _) = (None, Ear::new());
     let (mut v, mut heard, mut looked, step) = (vec![], Instant::now(), Instant::now() - Duration::from_secs(9), HOP as f32 / HZ);
     while !quit.load(Ordering::Relaxed) {
         if looked.elapsed() > Duration::from_secs(2) {
@@ -66,12 +67,20 @@ pub unsafe fn party(mut f: Front, film: &Mutex<Vec<f32>>, quit: &AtomicBool) -> 
         v.clear();
         if !all.is_empty() {
             let film = film.lock().map(|f| f.clone()).unwrap_or_default();
-            for h in &all { show.hear(h, step, &film); }
-            f.show(&show.draw(&film))?;
+            let lights = {
+                let mut show = show.lock().map_err(|_| "show")?;
+                for h in &all { show.hear(h, step, &film); }
+                show.draw(&film)
+            };
+            if let Some(Err(e)) = f.as_mut().map(|f| f.show(&lights)) {
+                if !stay { return Err(e); }
+                eprintln!("front: {e}");
+                f = None;
+            }
         }
         std::thread::sleep(Duration::from_millis(3));
     }
-    f.off()
+    f.map_or(Ok(()), |mut f| f.off())
 }
 
 fn frame(v: &[u8]) -> Vec<u8> {

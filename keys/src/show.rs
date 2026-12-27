@@ -2,7 +2,9 @@
 // colour of its own place on the edge of the picture; only how bright it is moves.
 // Bright stretches run round and round, half a turn to a beat, and single lights
 // flare on the snares. Only when the whole picture is very dark are they white.
+// The keys do the same with waves that go over them, one to a beat (wave).
 use crate::ear::Heard;
+use crate::Spot;
 use crate::front::{SIDE, TOP};
 
 const N: usize = SIDE * 2 + TOP;
@@ -16,15 +18,23 @@ const DRAW: f32 = 430.;
 // Added to what runs and flares in the dark, at its brightest.
 const WHITE: [f32; 3] = [0.30, 0.27, 0.22];
 
+// One wave over the keys, from 0 at the start to 1 at the far end and on out.
+struct Wave { at: f32, speed: f32, look: usize, side: f32 }
+
+fn dark(film: &[f32]) -> f32 {
+    let lit = film.chunks(3).map(|c| c[0].max(c[1]).max(c[2])).sum::<f32>() / (film.len() / 3).max(1) as f32;
+    1. - ((lit - 0.02) / 0.06).clamp(0., 1.)
+}
+
 pub struct Show {
     look: usize, beats: usize,
     since: f32, period: f32, from: f32, side: f32, pulse: f32, wild: f32, on: f32, room: f32, gloom: f32,
-    flares: Vec<(usize, f32)>, seed: u32,
+    flares: Vec<(usize, f32)>, sparks: Vec<(usize, f32)>, waves: Vec<Wave>, seed: u32,
 }
 
 impl Show {
     pub fn new() -> Self {
-        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], seed: 7 }
+        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], waves: vec![], seed: 7 }
     }
     fn dice(&mut self, n: usize) -> usize {
         self.seed ^= self.seed << 13;
@@ -48,11 +58,12 @@ impl Show {
         // A bright picture gets less, slowly, so that the beat still shows on it.
         let full = film.iter().sum::<f32>() * 20. * 0.38;
         self.room += ((DRAW / full.max(1.)).min(1.) - self.room) * (1. - (-dt / 0.25).exp());
-        let lit = film.chunks(3).map(|c| c[0].max(c[1]).max(c[2])).sum::<f32>() / N as f32;
-        let dark = 1. - ((lit - 0.02) / 0.06).clamp(0., 1.);
-        self.gloom += (dark - self.gloom) * (1. - (-dt / 0.3).exp());
-        for s in &mut self.flares { s.1 -= dt; }
+        self.gloom += (dark(film) - self.gloom) * (1. - (-dt / 0.3).exp());
+        for s in self.flares.iter_mut().chain(&mut self.sparks) { s.1 -= dt; }
         self.flares.retain(|s| s.1 > 0.);
+        self.sparks.retain(|s| s.1 > 0.);
+        for w in &mut self.waves { w.at += w.speed * dt; }
+        self.waves.retain(|w| w.at < 2.2);
         if h.beat {
             self.from = self.turn().rem_euclid(1.);
             self.since = 0.;
@@ -61,9 +72,12 @@ impl Show {
             self.beats += 1;
             if self.beats % 8 == 0 { self.side = -self.side; }
             if self.beats % 16 == 0 { self.look = (self.look + 1) % ARMS.len(); }
+            // Over the keys in one beat, but not so slowly that it drags.
+            self.waves.push(Wave { at: -0.05, speed: 1.1 / h.period.clamp(0.3, 0.6), look: self.look, side: self.side });
         }
         if h.snap && self.wild > 0.2 {
             for _ in 0..3 + self.dice(3) { let at = self.dice(N); self.flares.push((at, 0.08)); }
+            for _ in 0..4 + self.dice(4) { let at = self.dice(1 << 16); self.sparks.push((at, 0.14)); }
         }
     }
     // How bright each light is, 0 to 1, and how much of that runs or flares.
@@ -77,6 +91,27 @@ impl Show {
             (calm + (run.max(0.10 + 0.10 * self.pulse) - calm) * self.wild, run * self.wild)
         }).collect();
         for (at, left) in &self.flares { let v = (left / 0.08).min(1.); out[*at] = (out[*at].0.max(v), out[*at].1.max(v)); }
+        out
+    }
+    // The keys, each in the colour it has in the picture: from the middle out, then
+    // across, then from the ends in.
+    pub fn wave(&self, keys: &[Spot], film: &[f32]) -> Vec<f32> {
+        let gloom = dark(film);
+        let mut out = Vec::with_capacity(film.len());
+        for (i, (s, c)) in keys.iter().zip(film.chunks(3)).enumerate() {
+            let mut run = 0f32;
+            for w in &self.waves {
+                let out = ((s.x - 0.5) * 16.).hypot((s.y - 0.5) * 6.) / 8.2;
+                let far = match w.look { 0 => out, 1 => if w.side > 0. { s.x } else { 1. - s.x }, _ => 1. - out };
+                let u = w.at - far; // how long ago it went by
+                run = run.max(if u < 0. { (1. + u / 0.10).max(0.) } else { (-u / 0.24).exp() });
+            }
+            for (at, left) in &self.sparks { if at % keys.len() == i { run = run.max((left / 0.10).min(1.)); } }
+            let calm = 0.6;
+            let v = calm + (0.16 + 0.10 * self.pulse + 0.74 * run - calm) * self.wild;
+            let v = v * (0.4 + 0.6 * self.on);
+            out.extend((0..3).map(|k| (c[k] * v + WHITE[k] * run * self.wild * gloom).min(1.)));
+        }
         out
     }
     // film: the edges of the picture. r, g, b of every light, linear, 0 to 1.
@@ -131,6 +166,22 @@ mod tests {
             println!("{name} mA: middle {:.0}, 95% {:.0}, most {:.0}", m[m.len() / 2], m[m.len() * 95 / 100], m[m.len() - 1]);
             assert!(m[m.len() * 95 / 100] < 450.);
         }
+    }
+    #[test]
+    fn a_wave_goes_over_every_key() {
+        let keys = crate::centres();
+        let film: Vec<f32> = [0.8, 0.3, 0.1].repeat(keys.len());
+        let (mut ear, mut show) = (Ear::new(), Show::new());
+        let (mut lo, mut hi) = (vec![9f32; keys.len()], vec![0f32; keys.len()]);
+        for (i, h) in ear.hear(&song(128., 24., true)).iter().enumerate() {
+            show.hear(h, HOP as f32 / HZ, &film);
+            if i < 400 { continue; }
+            for (k, c) in show.wave(&keys, &film).chunks(3).enumerate() {
+                assert!((c[1] / c[0] - 0.375).abs() < 1e-3 && (c[2] / c[0] - 0.125).abs() < 1e-3);
+                (lo[k], hi[k]) = (lo[k].min(c[0]), hi[k].max(c[0]));
+            }
+        }
+        assert!(lo.iter().all(|v| *v < 0.3) && hi.iter().all(|v| *v > 0.6), "{lo:.2?} {hi:.2?}");
     }
     #[test]
     fn half_a_turn_to_a_beat() {

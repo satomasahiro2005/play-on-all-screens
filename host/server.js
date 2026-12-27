@@ -17,6 +17,7 @@ const path = require("path");
 const { Store } = require("./store.js");
 const { Media } = require("./media.js");
 const { Player } = require("./player.js");
+const { Lights, clip, film } = require("./lights.js");
 const qr = require("./qr.js");
 const tools = require("./tools.js");
 
@@ -29,7 +30,7 @@ const CONFIG = Object.assign(
 const EXT = (() => { try { return fs.readFileSync(path.join(HERE, "extension_id.txt"), "utf8").match(/[a-p]{32}/g) || []; } catch (e) { return []; } })();
 const PORT = Number(process.env.MPVB_PORT || CONFIG.queuePort);
 const LOG = path.join(DATA, "server.log");
-const KEYS = fs.existsSync(path.join(HERE, "keys.exe"));
+const SPOTIFY = "https://xpui.app.spotify.com";
 
 fs.mkdirSync(DATA, { recursive: true });
 try { if (fs.statSync(LOG).size > 2e6) fs.renameSync(LOG, LOG + ".old"); } catch (e) {}
@@ -68,7 +69,7 @@ function cookies() {
 const store = new Store(path.join(DATA, "list.json"));
 const media = new Media({ dir: path.join(DATA, "media"), ytdlp: tools.find("yt-dlp", CONFIG.ytdlp), port: PORT, log, cookies });
 const player = new Player({ mpv: tools.find("mpv", CONFIG.mpv), pipe: process.env.MPVB_PIPE || "mpvb", log, dry: DRY });
-player.keys = store.keys;
+const lights = new Lights({ log, dry: DRY, title: player.title });
 
 // ------------------------------------------------------------- playing ---
 
@@ -341,10 +342,9 @@ const COMMANDS = {
   volume: (b) => Number.isFinite(b.value) && volume(b.value),
   async mute() { muted = !muted; await player.send("set_property", "mute", muted); },
   keys() {
-    if (!KEYS) return;
+    if (!lights.here) return;
     store.keys = !store.keys;
     store.save();
-    player.lights(store.keys);
     player.send("show-text", "Keyboard lights " + (store.keys ? "on" : "off"));
   },
   // The remote says which; the key in the player goes to the next one.
@@ -379,6 +379,37 @@ async function command(b, here) {
 }
 player.on("key", (name) => { if (["next", "prev", "stop", "keys", "repeat"].includes(name)) command({ name }).catch((e) => log("KEY-FAIL", name, String(e))); });
 
+// ------------------------------------------------------------- lights ---
+
+// Spotify, as told by spicetify/lights.js. It is there for as long as the line it
+// keeps open is. Between two songs, or while skipping, it may stop for a moment.
+const spotify = { line: null, playing: false, stopped: 0, song: 0 };
+const ffmpeg = tools.find("ffmpeg");
+
+function light() {
+  const music = spotify.line && (spotify.playing || Date.now() - spotify.stopped < 1500);
+  const video = player.running && store.keys;
+  lights.want(video && !(music && player.paused) ? "mpv" : music ? "music" : "");
+}
+
+function heard(b) {
+  if (typeof b.cover === "string") {
+    spotify.song++;
+    const c = clip(128, 128, 0, Buffer.from(b.cover, "base64"));
+    if (c) lights.show(c);
+  }
+  // Spotify's own window cannot open these: it comes without the decoder.
+  if (ffmpeg && /^https:\/\/canvaz\.scdn\.co\/[\w\/.-]+$/.test(b.film)) {
+    const mine = spotify.song;
+    film(ffmpeg, b.film).then((c) => { if (c && mine === spotify.song) lights.show(c); }, (e) => log("FILM-FAIL", b.film, String(e.message || e)));
+  }
+  if (typeof b.playing === "boolean" && b.playing !== spotify.playing) {
+    spotify.playing = b.playing;
+    if (!b.playing) { spotify.stopped = Date.now(); setTimeout(light, 1600); }
+  }
+  light();
+}
+
 // ------------------------------------------------------ what a page sees ---
 
 const listeners = new Set();     // { res, rev }
@@ -398,7 +429,7 @@ function state() {
     phase, paused: player.paused, pos: phase === "closed" ? store.pos : shown.pos, duration,
     key: store.current, title: cur ? cur.title || cur.url : "", id: cur ? cur.id : "",
     index: store.at, count: store.items.length,
-    volume: store.volume, muted, repeat: store.repeat, expanding, keys: KEYS ? store.keys : null,
+    volume: store.volume, muted, repeat: store.repeat, expanding, keys: lights.here ? store.keys : null,
     undo: store.undoState ? store.undoState.what : "",
     live, remote: address, screens: player.screens, size: shown.size, drops: shown.drops,
   };
@@ -408,6 +439,7 @@ function state() {
 let queued = false;
 function push() {
   ahead();
+  light();
   if (phase === "playing") player.around(!!store.before(), !!store.after(true));
   if (queued) return;
   queued = true;
@@ -441,7 +473,7 @@ setInterval(async () => {
   }
   if (listeners.size && !player.paused) push();
 }, 1000);
-setInterval(() => { for (const c of listeners) c.res.write(": \n\n"); }, 25000);
+setInterval(() => { for (const c of [...listeners, ...(spotify.line ? [{ res: spotify.line }] : [])]) c.res.write(": \n\n"); }, 25000);
 
 // The address a phone can reach. A machine has several - virtual switches, a
 // VPN - and the one that leads out is the one on the network with the phone.
@@ -494,11 +526,22 @@ function body(req) {
   });
 }
 
+// All that Spotify's page may do here.
+async function music(req, res) {
+  res.setHeader("access-control-allow-origin", SPOTIFY);
+  if (req.method === "POST") { heard(await body(req)); return res.writeHead(204).end(); }
+  if (req.method !== "GET") return res.writeHead(405).end();
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+  res.write(": \n\n");
+  spotify.line = res;
+  res.on("close", () => { if (spotify.line === res) { spotify.line = null; spotify.playing = false; light(); } });
+}
 
 const server = http.createServer(async (req, res) => {
   const local = /^(::ffff:)?127\.0\.0\.1$|^::1$/.test(req.socket.remoteAddress || "");
-  if (!near(req.socket.remoteAddress) || !ours(req)) { res.writeHead(403).end(); return; }
   const u = new URL(req.url, "http://x");
+  if (local && u.pathname === "/api/spotify" && req.headers.origin === SPOTIFY) return music(req, res);
+  if (!near(req.socket.remoteAddress) || !ours(req)) { res.writeHead(403).end(); return; }
   try {
     if (u.pathname.startsWith("/media/")) {
       if (!local) { res.writeHead(403).end(); return; }
@@ -560,7 +603,7 @@ server.listen(PORT, DRY ? "127.0.0.1" : "0.0.0.0", async () => {
   // entry is simply opened again where it was.
   if (await player.connect(0)) {
     const cur = store.get(store.current);
-    player.screens = 1; player.mirror(); player.lights();
+    player.screens = 1; player.mirror();
     if (cur && !store.done) play(cur, store.pos); else player.quit();
   }
 });

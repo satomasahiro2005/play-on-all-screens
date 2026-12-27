@@ -20,6 +20,10 @@ const PLACES = {
     path.join(E.USERPROFILE || "", "bin", "yt-dlp.exe"),
     path.join(E.USERPROFILE || "", "scoop", "apps", "yt-dlp", "current", "yt-dlp.exe"),
   ],
+  ffmpeg: [
+    path.join(BIN, "ffmpeg.exe"),
+    path.join(E.LOCALAPPDATA || "", "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+  ],
 };
 
 function find(name, chosen) {

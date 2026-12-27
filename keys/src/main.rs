@@ -4,9 +4,11 @@
 //
 //   keys.exe <title of the window> [test | front | film]
 //   keys.exe - party
+//   keys.exe - music [test]
 //
 // front: only the strip. film: the edges of the picture without the show.
 // party: only the show, whatever is playing.
+// music: covers and short films from stdin, in time with the sound (music.rs).
 //
 // Reads the window the way a screen recorder does, so it does not matter what
 // is in front of it, lets the GPU shrink the picture, and sends 84 colours.
@@ -14,11 +16,12 @@
 // Needs the patched firmware: github.com/satomasahiro2005/keychron-j9-video
 mod ear;
 mod front;
+mod music;
 mod show;
 mod tone;
 use hidapi::{HidApi, HidDevice};
 use std::io::Read;
-use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{factory, Interface, HSTRING};
 use windows::Foundation::TypedEventHandler;
@@ -29,7 +32,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::{Common::*, IDXGIDevice};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+pub use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow};
 
 type R<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -141,7 +144,65 @@ impl Keys {
     }
 }
 
-// A part of the picture: its centre, and how far it goes each way.
+// The keyboard drops out now and then. This takes it up again, with what it was
+// like before.
+pub struct Board { want: bool, keys: Option<Keys>, lost: Option<Keys>, again: Instant, held: Instant, prev: Vec<u8> }
+
+impl Board {
+    pub fn new(want: bool) -> Self {
+        let mut b = Board { want, keys: None, lost: None, again: Instant::now() + Duration::from_secs(3), held: Instant::now(), prev: vec![] };
+        if want { match Keys::open() { Ok(k) => b.keys = Some(k), Err(e) => eprintln!("no keyboard: {e}") } }
+        b
+    }
+    pub fn missing(&self) -> bool { self.keys.is_none() }
+    fn drop_out(&mut self, e: Box<dyn std::error::Error>) {
+        eprintln!("keyboard: {e}");
+        self.lost = self.keys.take().or(self.lost.take());
+        self.again = Instant::now() + Duration::from_secs(1);
+    }
+    fn back(&mut self) -> bool {
+        let Ok(mut k) = Keys::open() else { return false };
+        if let Some(l) = self.lost.take() { (k.mode, k.kind, k.ind, k.colors) = (l.mode, l.kind, l.ind, l.colors); }
+        self.keys = Some(k);
+        true
+    }
+    // Every now and then between pictures.
+    pub fn tick(&mut self) {
+        if self.want && self.keys.is_none() && Instant::now() > self.again {
+            self.again = Instant::now() + Duration::from_secs(3);
+            if self.back() { self.prev.clear(); eprintln!("keyboard back"); }
+        }
+        if self.held.elapsed() > Duration::from_millis(700) {
+            self.held = Instant::now();
+            let prev = &self.prev;
+            let r = self.keys.as_mut().map_or(Ok(()), |k| {
+                k.hold()?;
+                if k.last.is_none() && !prev.is_empty() { k.show(prev)?; }
+                Ok(())
+            });
+            if let Err(e) = r { self.drop_out(e); }
+        }
+    }
+    // r, g, b of every key, linear, 0 to 1. Whether that is anything new.
+    pub fn show(&mut self, lin: &[f32]) -> bool {
+        let byte = |v: f32| (255. * v).round() as u8;
+        let v: Vec<u8> = lin.chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect(); // the keyboard takes green first
+        let new = v != self.prev;
+        self.prev = v;
+        let prev = &self.prev;
+        if let Err(e) = self.keys.as_mut().map_or(Ok(true), |k| k.show(prev)) { self.drop_out(e); }
+        new
+    }
+    pub fn close(&mut self) -> R<()> {
+        if self.keys.is_none() && self.lost.is_some() { self.back(); }
+        self.keys.as_mut().map_or(Ok(()), |k| k.restore())
+    }
+}
+
+// The part of a picture that is looked at: its centre and its size.
+pub struct View { x: f32, y: f32, w: f32, h: f32 }
+
+// A part of that: its centre, and how far it goes each way.
 pub struct Spot { x: f32, y: f32, w: f32, h: f32 }
 
 // Every key, as a part of the whole keyboard (16 units by 6). Half the key each
@@ -206,12 +267,14 @@ impl Eye {
 
     // The colours of the last picture taken, None before the first.
     // Red, green, blue in linear light, 0 to 1.
+    // sway: 1 is the height.
     unsafe fn look(&self, spots: &[Spot], sway: (f32, f32), tone: &mut tone::Tone) -> R<Option<Vec<f32>>> {
         let Some(s) = &self.small else { return Ok(None) };
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
         self.ctx.Map(&s.out, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
         let data = std::slice::from_raw_parts(m.pData as *const u8, (m.RowPitch * (s.sh - 1) + s.sw * 4) as usize);
-        let out = average(data, m.RowPitch as usize, s.sw as usize, s.sh as usize, spots, sway);
+        let view = View { x: 0.5 + sway.0 * s.sh as f32 / s.sw as f32, y: 0.5 + sway.1, w: CROP, h: CROP };
+        let out = average(data, m.RowPitch as usize, s.sw as usize, s.sh as usize, spots, &view);
         self.ctx.Unmap(&s.out, 0);
         Ok(Some(tone.fit(&out)))
     }
@@ -219,8 +282,8 @@ impl Eye {
 
 // What each spot sees of a BGRA picture, in linear light. Pixels on the edge
 // count for the part of them that is inside, so moving by less than one still
-// shows. sway: 1 is the height.
-fn average(data: &[u8], pitch: usize, w: usize, h: usize, spots: &[Spot], sway: (f32, f32)) -> Vec<f32> {
+// shows.
+fn average(data: &[u8], pitch: usize, w: usize, h: usize, spots: &[Spot], view: &View) -> Vec<f32> {
     let lin: Vec<f32> = (0..256).map(|b| (b as f32 / 255.).powf(2.2)).collect();
     let (fw, fh) = (w as f32, h as f32);
     let span = |c: f32, half: f32, n: usize| {
@@ -229,9 +292,9 @@ fn average(data: &[u8], pitch: usize, w: usize, h: usize, spots: &[Spot], sway: 
     };
     let mut out = Vec::with_capacity(spots.len() * 3);
     for s in spots {
-        let (hx, hy) = (fw * CROP * s.w, fh * CROP * s.h);
-        let cx = fw * (0.5 + (s.x - 0.5) * CROP) + sway.0 * fh;
-        let cy = fh * (0.5 + (s.y - 0.5) * CROP) + sway.1 * fh;
+        let (hx, hy) = (fw * view.w * s.w, fh * view.h * s.h);
+        let cx = fw * (view.x + (s.x - 0.5) * view.w);
+        let cy = fh * (view.y + (s.y - 0.5) * view.h);
         let (mut c, mut n) = ([0f32; 3], 0f32);
         for (y, wy) in span(cy, hy, h) {
             for (x, wx) in span(cx, hx, w) {
@@ -254,7 +317,7 @@ mod tests {
         let (w, h, pitch) = (480usize, 270usize, 480 * 4 + 64);
         let mut d = vec![0u8; pitch * h];
         for y in 0..h { for x in 0..w { for k in 0..3 { d[y * pitch + x * 4 + k] = (255. * ((x as f32 + 0.5) / w as f32).powf(1. / 2.2)).round() as u8; } } }
-        let see = |px: f32| average(&d, pitch, w, h, &centres(), (px / 1080., 0.));
+        let see = |px: f32| average(&d, pitch, w, h, &centres(), &View { x: 0.5 + px / 1920., y: 0.5, w: CROP, h: CROP });
         let (still, right, left) = (see(0.), see(3.), see(-3.));
         for (i, k) in centres().iter().enumerate() {
             assert!((still[i * 3] - (0.5 + (k.x - 0.5) * CROP)).abs() < 0.006, "key {i} {}", still[i * 3]);
@@ -265,17 +328,12 @@ mod tests {
     }
 }
 
-fn drop_out(keys: &mut Option<Keys>, lost: &mut Option<Keys>, again: &mut Instant, e: Box<dyn std::error::Error>) {
-    eprintln!("keyboard: {e}");
-    *lost = keys.take().or(lost.take());
-    *again = Instant::now() + Duration::from_secs(1);
-}
-
 unsafe fn run() -> R<()> {
     let title = std::env::args().nth(1).ok_or("which window?")?;
     let only = std::env::args().nth(2);
     let test = only.as_deref() == Some("test"); // says what it would send, touches no lights
     RoInitialize(RO_INIT_MULTITHREADED)?;
+    if only.as_deref() == Some("music") { return music::run(std::env::args().nth(3).is_some()); }
     if only.as_deref() == Some("party") {
         let quit = Arc::new(AtomicBool::new(false));
         let q = quit.clone();
@@ -284,7 +342,7 @@ unsafe fn run() -> R<()> {
             while matches!(std::io::stdin().read(&mut b), Ok(n) if n > 0) {}
             q.store(true, Ordering::Relaxed);
         });
-        return front::party(front::Front::open().ok_or("no strip")?, &std::sync::Mutex::new(front::wheel()), &quit);
+        return front::party(Some(front::Front::open().ok_or("no strip")?), &Mutex::new(front::wheel()), &Mutex::new(show::Show::new()), &quit, false);
     }
     let (t, name) = (Instant::now(), HSTRING::from(&title));
     let win = loop {
@@ -316,24 +374,15 @@ unsafe fn run() -> R<()> {
     });
 
     let mut front = if test { None } else { front::Front::open() };
-    let (mut keys, want) = (None, !test && only.as_deref() != Some("front"));
-    if want {
-        match Keys::open() {
-            Ok(k) => keys = Some(k),
-            Err(e) if front.is_some() => eprintln!("front only: {e}"),
-            Err(e) => return Err(e),
-        }
-    }
-    // The keyboard drops out now and then. What it was like before is kept for it.
-    let (mut lost, mut again) = (None::<Keys>, Instant::now() + Duration::from_secs(3));
-    if !test && keys.is_none() && front.is_none() { return Err("no lights".into()); }
+    let mut board = Board::new(!test && only.as_deref() != Some("front"));
+    if !test && front.is_none() && board.missing() { return Err("no lights".into()); }
     let done = Arc::new(AtomicBool::new(false));
-    let film = Arc::new(std::sync::Mutex::new(vec![]));
+    let film = Arc::new(Mutex::new(vec![]));
     let show = if only.as_deref() == Some("film") { None } else { front.take() }.map(|f| {
         let (done, film) = (done.clone(), film.clone());
         std::thread::spawn(move || {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
-            if let Err(e) = front::party(f, &film, &done) { eprintln!("front: {e}"); }
+            if let Err(e) = front::party(Some(f), &film, &Mutex::new(show::Show::new()), &done, false) { eprintln!("front: {e}"); }
         })
     });
     let mut eye = Eye { dev, ctx, small: None };
@@ -341,28 +390,10 @@ unsafe fn run() -> R<()> {
     let (mut tone, mut rim_tone) = (tone::Tone::default(), tone::Tone::default());
     let mut watch = || -> R<()> {
         session.StartCapture()?;
-        let (mut n, mut changed, mut t, mut prev) = (0, 0, Instant::now(), vec![]);
-        let (mut held, start) = (Instant::now(), Instant::now());
+        let (mut n, mut changed, mut t, start) = (0, 0, Instant::now(), Instant::now());
         while !quit.load(Ordering::Relaxed) && IsWindow(win).as_bool() {
             let _ = rx.recv_timeout(Duration::from_millis(16)); // on with the sway if there is nothing new
-            if want && keys.is_none() && Instant::now() > again {
-                again = Instant::now() + Duration::from_secs(3);
-                if let Ok(mut k) = Keys::open() {
-                    if let Some(l) = lost.take() { (k.mode, k.kind, k.ind, k.colors) = (l.mode, l.kind, l.ind, l.colors); }
-                    keys = Some(k);
-                    prev.clear();
-                    eprintln!("keyboard back");
-                }
-            }
-            if held.elapsed() > Duration::from_millis(700) {
-                held = Instant::now();
-                let r = keys.as_mut().map_or(Ok(()), |k| {
-                    k.hold()?;
-                    if k.last.is_none() && !prev.is_empty() { k.show(&prev)?; }
-                    Ok(())
-                });
-                if let Err(e) = r { drop_out(&mut keys, &mut lost, &mut again, e); }
-            }
+            board.tick();
             let mut frame = None;
             while let Ok(f) = pool.TryGetNextFrame() { frame = Some(f); } // only the newest
             if let Some(f) = frame {
@@ -384,22 +415,19 @@ unsafe fn run() -> R<()> {
                 if let Err(e) = f.show(&v) {
                     eprintln!("front: {e}");
                     front = None;
-                    if !want { return Err(e); }
+                    if !board.want { return Err(e); }
                 }
             }
             if show.is_some() {
                 let Some(v) = eye.look(&rim, sway, &mut rim_tone)? else { continue };
                 if let Ok(mut f) = film.lock() { *f = v; }
             }
-            if keys.is_none() && !test { continue; }
+            if board.missing() && !test { continue; }
             let Some(v) = eye.look(&at, sway, &mut tone)? else { continue };
-            let byte = |v: f32| (255. * v).round() as u8;
-            let v: Vec<u8> = v.chunks(3).flat_map(|c| [byte(c[1]), byte(c[0]), byte(c[2])]).collect(); // the keyboard takes green first
-            if v != prev { changed += 1; prev = v; }
-            if let Err(e) = keys.as_mut().map_or(Ok(true), |k| k.show(&prev)) { drop_out(&mut keys, &mut lost, &mut again, e); }
+            if board.show(&v) { changed += 1; }
             if test && t.elapsed() > Duration::from_secs(2) {
                 let s = t.elapsed().as_secs_f32();
-                println!("{}x{} captured {:.0}/s changed {:.0}/s first keys (g,r,b) {:?} space {:?}", size.Width, size.Height, n as f32 / s, changed as f32 / s, &prev[..9], &prev[77 * 3..78 * 3]);
+                println!("{}x{} captured {:.0}/s changed {:.0}/s first keys (g,r,b) {:?} space {:?}", size.Width, size.Height, n as f32 / s, changed as f32 / s, &board.prev[..9], &board.prev[77 * 3..78 * 3]);
                 (n, changed, t) = (0, 0, Instant::now());
             }
         }
@@ -411,13 +439,7 @@ unsafe fn run() -> R<()> {
     done.store(true, Ordering::Relaxed);
     if let Some(t) = show { let _ = t.join(); }
     if let Some(f) = &mut front { let _ = f.off(); }
-    if let (None, Some(l)) = (&keys, lost.take()) {
-        if let Ok(mut k) = Keys::open() {
-            (k.mode, k.kind, k.ind, k.colors) = (l.mode, l.kind, l.ind, l.colors);
-            keys = Some(k);
-        }
-    }
-    if let Some(k) = &mut keys { k.restore()?; }
+    board.close()?;
     r
 }
 
