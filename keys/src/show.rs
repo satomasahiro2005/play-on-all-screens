@@ -8,8 +8,9 @@
 //
 // Under a cover, which is no film, it is not the place in the picture that gives a
 // light its colour. The strip has only the large colours of the cover, going over
-// into each other: small ones, or edges between them, look untidy in one line. On the keys every stretch has one of a family, and
-// they change places on the beat. If there are more families they take turns (paint).
+// into each other: small ones, or edges between them, look untidy in one line. On the keys every
+// stretch has one of a family, and they change places on the beat. A colour of the cover
+// that is quite another comes in with its own family at the end of four bars (hear).
 // The one far colour that goes with a family leads the stretches, and is in the
 // middle of the woofers for the moment of every fourth beat.
 use crate::ear::Heard;
@@ -55,19 +56,19 @@ pub struct Show {
     look: usize, beats: usize,
     since: f32, period: f32, from: f32, side: f32, pulse: f32, wild: f32, on: f32, room: f32, gloom: f32,
     flares: Vec<(usize, f32)>, sparks: Vec<(usize, f32)>, seed: u32,
-    colors: Vec<Family>, line: Vec<Color>, paint: f32, clock: f32, family: usize, before: usize, turned: f32,
+    colors: Vec<Family>, line: Vec<Color>, paint: f32, clock: f32, phrase: usize, family: usize, before: usize, turned: f32,
     hard: bool, // the whole strip jumps on the beat, not only what runs
     pub tempo: (f32, f32), // between how many beats a minute to listen for
 }
 
 impl Show {
     pub fn new() -> Self {
-        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], line: vec![], paint: 0., clock: 0., family: 0, before: 0, turned: 9., hard: false, tempo: crate::ear::RANGE }
+        Show { look: 0, beats: 0, since: 9., period: 0.5, from: 0., side: 1., pulse: 0., wild: 0., on: 0., room: 0.5, gloom: 0., flares: vec![], sparks: vec![], seed: 7, colors: vec![], line: vec![], paint: 0., clock: 0., phrase: 0, family: 0, before: 0, turned: 9., hard: false, tempo: crate::ear::RANGE }
     }
     pub fn bpm(&self) -> f32 { 60. / self.period }
     pub fn hard() -> Self { Show { hard: true, ..Self::new() } }
     // The colours to use instead of those of the picture, or none.
-    pub fn cover(&mut self, c: Cover) { (self.colors, self.line) = (c.families, c.line); }
+    pub fn cover(&mut self, c: Cover) { (self.colors, self.line, self.phrase, self.family, self.before) = (c.families, c.line, 0, 0, 0); }
     fn dice(&mut self, n: usize) -> usize {
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 17;
@@ -106,8 +107,14 @@ impl Show {
             if self.beats % 8 == 0 { self.side = -self.side; }
             if self.beats % 16 == 0 {
                 self.look = (self.look + 1) % ARMS.len();
-                (self.before, self.family, self.turned) = (self.family, self.family + 1, 0.);
+                self.phrase += 1;
             }
+            // Of every four bars the first family has the beginning and another the end:
+            // two bars, or one if the cover has only a little of it.
+            let n = self.colors.len();
+            let guest = if n > 1 { 1 + self.phrase % (n - 1) } else { 0 };
+            let now = if n > 1 && self.beats % 16 >= if self.colors[guest].large { 8 } else { 12 } { guest } else { 0 };
+            if now != self.family { (self.before, self.family, self.turned) = (self.family, now, 0.); }
         }
         if h.snap && self.wild > 0.2 {
             // Not on the strip under a cover, where they would be white.
@@ -130,10 +137,10 @@ impl Show {
     fn color(&self, film: &[f32], which: i32, at: f32, far: f32, flash: f32) -> Color {
         let film = [film[0], film[1], film[2]];
         if self.colors.is_empty() || self.paint == 0. { return film; }
-        let (old, new) = (self.colors[self.before % self.colors.len()], self.colors[self.family % self.colors.len()]);
-        let over = (self.turned / 0.5).min(1.);
+        let (old, new) = (&self.colors[self.before], &self.colors[self.family]);
+        let over = (self.turned / 0.2).min(1.);
         let both = |a: Color, b: Color, k: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
-        let on = |i: i32| both(old.own[i.rem_euclid(4) as usize], new.own[i.rem_euclid(4) as usize], over);
+        let on = |i: i32| both(old.own[i.rem_euclid(old.own.len() as i32) as usize], new.own[i.rem_euclid(new.own.len() as i32) as usize], over);
         let f = at * 1.5 + self.clock * 0.12;
         let (a, b, k) = (on(f.floor() as i32), on(f.floor() as i32 + 1), f.rem_euclid(1.));
         let k = k * k * (3. - 2. * k);
@@ -310,7 +317,7 @@ mod tests {
     fn the_strip_keeps_to_the_large_colours() {
         let mut show = Show::hard();
         // On the keys there is green too.
-        show.cover(Cover { families: vec![Family { own: [[1., 0.2, 0.], [0., 0.2, 1.], [1., 0.2, 0.], [0., 1., 0.]], far: [0., 1., 0.] }], line: vec![[1., 0.2, 0.], [0., 0.2, 1.]] });
+        show.cover(Cover { families: vec![Family { own: vec![[1., 0.2, 0.], [0., 0.2, 1.], [1., 0.2, 0.], [0., 1., 0.]], far: [0., 1., 0.], large: true }], line: vec![[1., 0.2, 0.], [0., 0.2, 1.]] });
         let (mut ear, mut seen) = (Ear::new(), [0f32; 3]);
         for (i, h) in ear.hear(&song(128., 24., true)).iter().enumerate() {
             show.hear(h, HOP as f32 / HZ, &scene());
@@ -325,7 +332,7 @@ mod tests {
     #[test]
     fn the_whole_strip_jumps_on_the_beat() {
         let mut show = Show::hard();
-        show.cover(Cover { families: vec![Family { own: [[1., 0.1, 0.1]; 4], far: [0.1, 0.2, 1.] }], line: vec![[1., 0.1, 0.1], [0.1, 0.2, 1.]] });
+        show.cover(Cover { families: vec![Family { own: vec![[1., 0.1, 0.1]; 4], far: [0.1, 0.2, 1.], large: true }], line: vec![[1., 0.1, 0.1], [0.1, 0.2, 1.]] });
         let (mut ear, mut all) = (Ear::new(), vec![]);
         for h in ear.hear(&song(128., 20., true)) {
             show.hear(&h, HOP as f32 / HZ, &scene());
@@ -341,6 +348,20 @@ mod tests {
         let at = |v: &[f32], q: f32| v[(v.len() as f32 * q) as usize];
         println!("whole strip {:.1} to {:.1}, dimmest light {:.3} to {:.3}", at(&sums, 0.1), at(&sums, 0.95), at(&dim, 0.1), at(&dim, 0.95));
         assert!(at(&sums, 0.95) > 2. * at(&sums, 0.1) && at(&dim, 0.95) > 5. * at(&dim, 0.1));
+    }
+    #[test]
+    fn another_colour_ends_the_four_bars() {
+        let one = |c: Color, large| Family { own: vec![c; 2], far: c, large };
+        let mut show = Show::hard();
+        show.cover(Cover { families: vec![one([1., 0., 0.], true), one([0., 1., 0.], true), one([0., 0., 1.], false)], line: vec![] });
+        let mut seen = String::new();
+        for i in 0..64 * 50 {
+            show.hear(&Heard { beat: i % 50 == 0, period: 0.5, low: 0.5, ..Default::default() }, 0.01, &[]);
+            // Halfway from one beat to the next.
+            if i % 50 == 25 { let c = show.color(&[0.; 3], 0, 0., 0., 0.); seen.push(['r', 'g', 'b'][(0..3).max_by(|a, b| c[*a].total_cmp(&c[*b])).unwrap()]); }
+        }
+        // The first beat is number 1.
+        assert_eq!(seen, "rrrrrrrggggggggrrrrrrrrrrrrbbbbrrrrrrrrggggggggrrrrrrrrrrrrbbbbr");
     }
     #[test]
     fn half_a_turn_to_a_beat() {
