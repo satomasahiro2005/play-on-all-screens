@@ -22,7 +22,7 @@ async function post(path, body) {
     return j;
   } catch (e) { toast("Can't reach the PC"); return { ok: false }; }
 }
-const cmd = (name, extra) => post("/api/cmd", Object.assign({ name }, extra));
+const cmd = (name, extra) => post("api/cmd", Object.assign({ name }, extra));
 // The popup pauses the video in its tab when this one starts.
 const begin = (name, extra) => { if (parent !== window) parent.postMessage({ started: true }, "*"); return cmd(name, extra); };
 const toggle = () => (state && state.phase !== "closed" && !state.paused ? cmd : begin)("pause");
@@ -80,7 +80,7 @@ function render() {
   if (here) {
     const at = s.remote.replace("http://", "");
     $("here").firstElementChild.textContent = $("qr").lastElementChild.textContent = at;
-    const src = "/qr.svg?" + at, img = $("qr").querySelector("img");
+    const src = "qr.svg?" + at, img = $("qr").querySelector("img");
     if (img.getAttribute("src") !== src) img.src = src;
     // Nothing queued leaves room for it, so it is simply there.
     const roomy = !s.count;
@@ -269,7 +269,7 @@ async function add(where) {
   if (!url) return;
   const playlist = !$("wholewrap").hidden && $("whole").checked;
   $("url").value = ""; $("how").hidden = true; $("url").blur();
-  const r = await post("/api/add", { url, where, playlist });
+  const r = await post("api/add", { url, where, playlist });
   if (r.ok) { reach = r.key; draw(); mark(); }
 }
 $("add").addEventListener("submit", (e) => { e.preventDefault(); add("end"); });
@@ -280,7 +280,7 @@ addEventListener("message", (e) => {
 
 /* ---- changes arrive as they happen ---- */
 (function listen() {
-  const es = new EventSource("/api/events");
+  const es = new EventSource("api/events");
   es.addEventListener("list", (e) => setList(JSON.parse(e.data)));
   es.addEventListener("state", (e) => { state = JSON.parse(e.data); render(); });
   es.onerror = () => { if (es.readyState === 2) setTimeout(listen, 1500); };
